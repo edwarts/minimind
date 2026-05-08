@@ -1,0 +1,1159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MiniMind 大模型交互式学习教程</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/styles/atom-one-dark.min.css">
+</head>
+<body>
+
+<!-- 顶部导航栏 -->
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">🧠</span>
+    <span class="brand-text">MiniMind 学习之旅</span>
+  </div>
+  <nav class="topnav">
+    <a href="#overview" class="nav-link active">概览</a>
+    <a href="#setup" class="nav-link">环境</a>
+    <a href="#architecture" class="nav-link">架构</a>
+    <a href="#pipeline" class="nav-link">训练</a>
+    <a href="#moe" class="nav-link">MoE</a>
+    <a href="#playground" class="nav-link">实验</a>
+    <a href="#commands" class="nav-link">命令</a>
+    <a href="#glossary" class="nav-link">术语</a>
+  </nav>
+  <div class="theme-toggle" id="themeToggle">🌙</div>
+</header>
+
+<!-- 主体布局 -->
+<div class="layout">
+
+  <!-- 侧边目录 -->
+  <aside class="sidebar" id="sidebar">
+    <div class="progress-track">
+      <div class="progress-bar" id="progressBar"></div>
+    </div>
+    <ul class="toc" id="toc">
+      <li><a href="#overview">📖 1. 项目概览</a></li>
+      <li><a href="#setup">⚙️ 2. 快速开始</a></li>
+      <li><a href="#architecture">🏗️ 3. 模型架构</a>
+        <ul>
+          <li><a href="#arch-overview">3.1 整体结构</a></li>
+          <li><a href="#arch-rmsnorm">3.2 RMSNorm</a></li>
+          <li><a href="#arch-rope">3.3 RoPE 旋转位置编码</a></li>
+          <li><a href="#arch-attention">3.4 GQA 注意力</a></li>
+          <li><a href="#arch-mlp">3.5 SwiGLU MLP</a></li>
+        </ul>
+      </li>
+      <li><a href="#pipeline">🔁 4. 训练流程总览</a></li>
+      <li><a href="#tokenizer">🔤 5. 步骤①：训练分词器</a></li>
+      <li><a href="#pretrain">📚 6. 步骤②：预训练</a></li>
+      <li><a href="#sft">💬 7. 步骤③：SFT</a></li>
+      <li><a href="#lora">🎯 8. 步骤④：LoRA</a></li>
+      <li><a href="#distill">🎓 9. 步骤⑤：知识蒸馏</a></li>
+      <li><a href="#dpo">⚖️ 10. 步骤⑥：DPO</a></li>
+      <li><a href="#reason">🧩 11. 步骤⑦：推理蒸馏</a></li>
+      <li><a href="#rlhf">🚀 12. 步骤⑧：RLHF</a>
+        <ul>
+          <li><a href="#rlhf-ppo">12.1 PPO</a></li>
+          <li><a href="#rlhf-grpo">12.2 GRPO</a></li>
+          <li><a href="#rlhf-spo">12.3 SPO</a></li>
+        </ul>
+      </li>
+      <li><a href="#moe">🧪 13. MoE 专家混合</a></li>
+      <li><a href="#playground">🎮 14. 互动实验室</a></li>
+      <li><a href="#commands">📜 15. 命令速查</a></li>
+      <li><a href="#glossary">📘 16. 术语表</a></li>
+    </ul>
+  </aside>
+
+  <!-- 内容区域 -->
+  <main class="content">
+
+    <!-- ============== Section 1: 概览 ============== -->
+    <section id="overview" class="section hero">
+      <div class="hero-bg"></div>
+      <h1 class="hero-title">从 0 到 1 看懂大模型<br><span class="grad">基于 MiniMind 的交互式学习教程</span></h1>
+      <p class="hero-sub">这是一个跟随 <code>jingyaogong/minimind</code> 项目，亲手训练一个百兆级 GPT 的完整学习路径。涵盖 Transformer 架构、Tokenizer、Pretrain、SFT、LoRA、DPO、知识蒸馏、PPO/GRPO/SPO 强化学习以及 MoE 专家混合等 LLM 全部核心技术。</p>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-icon">⚡</div>
+          <h3>极简实现</h3>
+          <p>整个模型核心仅 <strong>~26M</strong> 参数，单文件 462 行代码即可看完所有模块。MoE 版可扩展到 ~145M 参数。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🧪</div>
+          <h3>覆盖全栈</h3>
+          <p>从 BPE 分词到 RLHF，从 Dense 到 MoE，从 Full SFT 到 LoRA，每个阶段都有可独立运行的脚本。</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🚀</div>
+          <h3>家用 GPU 可跑</h3>
+          <p>3090 单卡 ~2 小时跑完 Pretrain，~6 小时跑完 SFT。本教程完全可以在你已经准备好的 <code>learn-llm</code> conda 环境中复现。</p>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><div class="stat-num">26.88M</div><div class="stat-label">基础模型参数</div></div>
+        <div class="stat"><div class="stat-num">6,400</div><div class="stat-label">词表大小</div></div>
+        <div class="stat"><div class="stat-num">8</div><div class="stat-label">Transformer 层</div></div>
+        <div class="stat"><div class="stat-num">512</div><div class="stat-label">隐藏层维度</div></div>
+      </div>
+
+      <div class="callout">
+        <strong>💡 学习建议：</strong> 按照左侧目录顺序学习。每一章都会在解释概念之后，给出 <em>对应的源码文件、关键代码片段、要执行的命令</em>，并且很多章节有 <kbd>互动演示</kbd>，可以亲手拖动滑块、输入文本来理解算法。
+      </div>
+    </section>
+
+    <!-- ============== Section 2: 快速开始 ============== -->
+    <section id="setup" class="section">
+      <h2><span class="num">02</span> 快速开始</h2>
+      <p>本教程假设你已经准备好 conda 环境 <code>learn-llm</code> 并切换到了项目根目录。</p>
+
+      <h3>2.1 环境激活与依赖</h3>
+      <pre><code class="language-bash"># 激活 conda 环境
+conda activate learn-llm
+
+# 安装依赖（第一次运行）
+pip install -r requirements.txt
+
+# 关键依赖：
+#   torch==2.6.0       — PyTorch 主体
+#   transformers==4.57.1  — HuggingFace 接口
+#   tokenizers         — BPE 分词器训练
+#   trl==0.13.0        — RLHF 工具
+#   peft==0.7.1        — LoRA 等参数高效微调
+#   streamlit          — Web UI 推理</code></pre>
+
+      <h3>2.2 数据集下载</h3>
+      <p>把所需的 <code>jsonl</code> 数据放到 <code>./dataset/</code> 目录。常用文件：</p>
+      <table class="data-table">
+        <thead><tr><th>文件名</th><th>用途</th><th>大小（约）</th></tr></thead>
+        <tbody>
+          <tr><td><code>pretrain_hq.jsonl</code></td><td>预训练（次词预测）</td><td>1.6 GB</td></tr>
+          <tr><td><code>sft_mini_512.jsonl</code></td><td>SFT 监督微调</td><td>1.2 GB</td></tr>
+          <tr><td><code>dpo.jsonl</code></td><td>DPO 偏好对齐</td><td>0.9 GB</td></tr>
+          <tr><td><code>r1_mix_1024.jsonl</code></td><td>R1 风格推理蒸馏</td><td>0.3 GB</td></tr>
+          <tr><td><code>rlaif-mini.jsonl</code></td><td>PPO/GRPO/SPO 提示数据</td><td>10 MB</td></tr>
+          <tr><td><code>lora_*.jsonl</code></td><td>LoRA 领域微调（医疗/身份等）</td><td>~1 MB</td></tr>
+        </tbody>
+      </table>
+
+      <h3>2.3 项目目录结构</h3>
+      <pre class="tree"><code>minimind/
+├─ <span class="tree-key">model/</span>
+│   ├─ model_minimind.py     <span class="tree-cm"># 模型主文件 (Config / RoPE / GQA / MoE / Block)</span>
+│   ├─ model_lora.py         <span class="tree-cm"># LoRA 实现</span>
+│   ├─ tokenizer.json        <span class="tree-cm"># 训练好的 BPE 分词器</span>
+│   └─ tokenizer_config.json <span class="tree-cm"># Chat 模板配置</span>
+├─ <span class="tree-key">trainer/</span>
+│   ├─ train_pretrain.py        <span class="tree-cm"># ① 预训练</span>
+│   ├─ train_full_sft.py        <span class="tree-cm"># ② 全参数 SFT</span>
+│   ├─ train_lora.py            <span class="tree-cm"># ③ LoRA 微调</span>
+│   ├─ train_distillation.py    <span class="tree-cm"># ④ Logit 蒸馏</span>
+│   ├─ train_dpo.py             <span class="tree-cm"># ⑤ DPO 偏好优化</span>
+│   ├─ train_distill_reason.py  <span class="tree-cm"># ⑥ R1 推理蒸馏</span>
+│   ├─ train_ppo.py             <span class="tree-cm"># ⑦a PPO RLHF</span>
+│   ├─ train_grpo.py            <span class="tree-cm"># ⑦b GRPO</span>
+│   ├─ train_spo.py             <span class="tree-cm"># ⑦c SPO</span>
+│   └─ trainer_utils.py         <span class="tree-cm"># 公共训练工具</span>
+├─ <span class="tree-key">dataset/</span>
+│   └─ lm_dataset.py         <span class="tree-cm"># PretrainDataset / SFTDataset / DPODataset / RLAIFDataset</span>
+├─ <span class="tree-key">scripts/</span>
+│   ├─ train_tokenizer.py    <span class="tree-cm"># 训练 6400 词表</span>
+│   ├─ web_demo.py           <span class="tree-cm"># Streamlit 推理 UI</span>
+│   └─ serve_openai_api.py   <span class="tree-cm"># OpenAI 兼容 API</span>
+└─ eval_llm.py               <span class="tree-cm"># 命令行推理 / 评测</span></code></pre>
+
+      <div class="callout note">
+        <strong>📌 路径约定：</strong> 所有训练脚本默认 <em>从 <code>trainer/</code> 目录下执行</em>，因此数据集路径会写成 <code>../dataset/xxx.jsonl</code>。
+      </div>
+    </section>
+
+    <!-- ============== Section 3: 架构 ============== -->
+    <section id="architecture" class="section">
+      <h2><span class="num">03</span> 模型架构</h2>
+      <p>MiniMind 是一个 <strong>Decoder-only Transformer</strong>，整体设计向 LLaMA / Qwen 看齐。我们一层层来拆它。</p>
+
+      <h3 id="arch-overview">3.1 整体结构（点击模块查看详解）</h3>
+
+      <div class="arch-diagram" id="archDiagram">
+        <div class="arch-row"><div class="arch-block input-tokens">输入 token IDs (B, L)</div></div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-row"><div class="arch-block embed" data-detail="embed">Token Embedding<br><small>vocab_size=6400 → hidden=512</small></div></div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-stack">
+          <div class="arch-stack-label">× 8 层 Transformer Block</div>
+          <div class="arch-block-group">
+            <div class="arch-block residual" data-detail="block">
+              <div class="arch-mini">RMSNorm</div>
+              <div class="arch-mini active" data-detail="attention">GQA + RoPE 注意力</div>
+              <div class="arch-mini">⊕ 残差</div>
+              <div class="arch-mini">RMSNorm</div>
+              <div class="arch-mini" data-detail="mlp">FeedForward / MoE</div>
+              <div class="arch-mini">⊕ 残差</div>
+            </div>
+          </div>
+        </div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-row"><div class="arch-block norm" data-detail="rmsnorm">最终 RMSNorm</div></div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-row"><div class="arch-block lmhead">LM Head <small>(权重与 Embedding 共享)</small></div></div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-row"><div class="arch-block output">输出 logits (B, L, vocab_size)</div></div>
+      </div>
+
+      <div class="arch-detail" id="archDetail">
+        <p class="hint">👆 点击架构图中任意一个蓝色模块查看详细解释</p>
+      </div>
+
+      <h3 id="arch-rmsnorm">3.2 RMSNorm — 比 LayerNorm 更简单</h3>
+      <p>RMSNorm 去掉了 LayerNorm 的均值减除项，只用均方根做缩放。这样省掉了一次均值统计，速度更快，且实践中效果几乎不变。</p>
+
+      <div class="formula" id="formulaRMS">
+        \[ \text{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{n}\sum_{i=1}^{n}x_i^2 + \varepsilon}} \cdot g \]
+      </div>
+
+      <pre><code class="language-python">class RMSNorm(torch.nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-5):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))   # 可学习缩放参数 g
+
+    def _norm(self, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
+
+    def forward(self, x):
+        return self.weight * self._norm(x.float()).type_as(x)</code></pre>
+
+      <h3 id="arch-rope">3.3 RoPE — 旋转位置编码</h3>
+      <p>RoPE (Rotary Position Embedding) 把绝对位置信息编码成 <strong>旋转矩阵</strong>，只在 Q 和 K 上作用。它使内积自然带上相对位置依赖，且支持外推（YaRN 缩放）。</p>
+
+      <div class="formula">
+        \[ q'_m = q_m \cdot \cos(m\theta) + \text{rotate}(q_m) \cdot \sin(m\theta) \]
+      </div>
+
+      <div class="rope-demo">
+        <div class="rope-controls">
+          <label>位置 m: <input type="range" id="ropePos" min="0" max="32" value="3"><span id="ropePosVal">3</span></label>
+          <label>θ_base: <input type="range" id="ropeTheta" min="100" max="1000000" step="100" value="1000000"><span id="ropeThetaVal">1000000</span></label>
+        </div>
+        <canvas id="ropeCanvas" width="640" height="180"></canvas>
+        <p class="cap">每条线代表一个频率维度的 Q 向量被旋转的角度。位置越远，高频维度旋转越快。MiniMind 使用 <code>rope_theta = 1e6</code> 来对长上下文友好。</p>
+      </div>
+
+      <h3 id="arch-attention">3.4 GQA — 分组查询注意力</h3>
+      <p>MiniMind 使用 <strong>Grouped-Query Attention</strong>：8 个 Query 头，但只有 2 个 KV 头。每个 KV 头被 4 个 Q 头共享，KV-Cache 显存减少 4×。</p>
+
+      <div class="gqa-diagram">
+        <div class="gqa-row">
+          <span class="gqa-label">Query (8 头)</span>
+          <div class="gqa-heads q">
+            <span>Q0</span><span>Q1</span><span>Q2</span><span>Q3</span>
+            <span>Q4</span><span>Q5</span><span>Q6</span><span>Q7</span>
+          </div>
+        </div>
+        <div class="gqa-row">
+          <span class="gqa-label">Key/Value (2 头)</span>
+          <div class="gqa-heads kv">
+            <span class="kv0">K0/V0</span><span class="kv1">K1/V1</span>
+          </div>
+        </div>
+        <div class="gqa-arrows">
+          <span>共享给 Q0~Q3</span><span>共享给 Q4~Q7</span>
+        </div>
+      </div>
+
+      <pre><code class="language-python">class Attention(nn.Module):
+    def __init__(self, args):
+        super().__init__()
+        self.n_local_heads    = args.num_attention_heads     # 8
+        self.n_local_kv_heads = args.num_key_value_heads     # 2
+        self.n_rep            = self.n_local_heads // self.n_local_kv_heads  # 4
+        self.head_dim         = args.hidden_size // args.num_attention_heads
+        self.q_proj = nn.Linear(args.hidden_size, args.num_attention_heads * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(args.hidden_size, args.num_key_value_heads * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(args.hidden_size, args.num_key_value_heads * self.head_dim, bias=False)
+        self.o_proj = nn.Linear(args.num_attention_heads * self.head_dim, args.hidden_size, bias=False)</code></pre>
+
+      <h3 id="arch-mlp">3.5 SwiGLU FeedForward</h3>
+      <p>采用 LLaMA 风格的 SwiGLU，比传统 ReLU/GELU MLP 表达力更强：</p>
+
+      <div class="formula">
+        \[ \text{FFN}(x) = W_{down}\big(\,\text{SiLU}(W_{gate}\,x) \odot W_{up}\,x\,\big) \]
+      </div>
+
+      <pre><code class="language-python">class FeedForward(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        if config.intermediate_size is None:
+            intermediate_size = int(config.hidden_size * 8 / 3)
+            config.intermediate_size = 64 * ((intermediate_size + 64 - 1) // 64)
+        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.up_proj   = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.act_fn    = ACT2FN[config.hidden_act]   # silu
+
+    def forward(self, x):
+        return self.dropout(self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x)))</code></pre>
+    </section>
+
+    <!-- ============== Section 4: 训练流程总览 ============== -->
+    <section id="pipeline" class="section">
+      <h2><span class="num">04</span> 训练流程总览</h2>
+      <p>整个 LLM 的训练管道是一个有向图。<strong>点击下面任何一个阶段</strong>，会跳转到对应章节。</p>
+
+      <div class="pipeline" id="pipeline">
+        <div class="pipe-stage" data-target="tokenizer">
+          <div class="pipe-icon">🔤</div>
+          <div class="pipe-label">① 训练分词器</div>
+          <div class="pipe-out">tokenizer.json</div>
+        </div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage" data-target="pretrain">
+          <div class="pipe-icon">📚</div>
+          <div class="pipe-label">② 预训练</div>
+          <div class="pipe-out">pretrain_512.pth</div>
+        </div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage" data-target="sft">
+          <div class="pipe-icon">💬</div>
+          <div class="pipe-label">③ SFT 监督微调</div>
+          <div class="pipe-out">full_sft_512.pth</div>
+        </div>
+        <div class="pipe-arrow">↘</div>
+
+        <div class="pipe-branch">
+          <div class="pipe-stage" data-target="lora">
+            <div class="pipe-icon">🎯</div>
+            <div class="pipe-label">④a LoRA</div>
+            <div class="pipe-out">lora_xxx.pth</div>
+          </div>
+          <div class="pipe-stage" data-target="distill">
+            <div class="pipe-icon">🎓</div>
+            <div class="pipe-label">④b 知识蒸馏</div>
+            <div class="pipe-out">distill_512.pth</div>
+          </div>
+          <div class="pipe-stage" data-target="dpo">
+            <div class="pipe-icon">⚖️</div>
+            <div class="pipe-label">④c DPO</div>
+            <div class="pipe-out">dpo_512.pth</div>
+          </div>
+        </div>
+
+        <div class="pipe-arrow">↓</div>
+        <div class="pipe-stage" data-target="reason">
+          <div class="pipe-icon">🧩</div>
+          <div class="pipe-label">⑤ R1 推理蒸馏</div>
+          <div class="pipe-out">reason_512.pth</div>
+        </div>
+        <div class="pipe-arrow">↓</div>
+        <div class="pipe-stage" data-target="rlhf">
+          <div class="pipe-icon">🚀</div>
+          <div class="pipe-label">⑥ RLHF (PPO / GRPO / SPO)</div>
+          <div class="pipe-out">ppo_actor_512.pth / grpo_512.pth / spo_512.pth</div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>👀 关键观察：</strong> 每一阶段输出的 <code>.pth</code> 都是 <em>下一阶段的 <code>--from_weight</code> 输入</em>。这种"阶梯式"训练正是 InstructGPT 论文揭示的 LLM 三阶段路线。
+      </div>
+    </section>
+
+    <!-- ============== Section 5: Tokenizer ============== -->
+    <section id="tokenizer" class="section">
+      <h2><span class="num">05</span> 步骤①：训练分词器（BPE）</h2>
+      <p>分词器是模型的"嘴巴"和"耳朵"。MiniMind 选择 <strong>Byte-Level BPE</strong>，并把词表压到 <code>vocab_size=6400</code> —— 极小但够用，让模型 LM Head 不至于占据过多参数。</p>
+
+      <h3>5.1 BPE 算法直觉</h3>
+      <p>Byte-Pair Encoding 的核心思想是：从单个字节开始，反复合并出现频率最高的相邻 token 对，直到达到目标词表大小。</p>
+
+      <div class="bpe-demo">
+        <h4>互动演示：观察 BPE 合并过程</h4>
+        <div class="bpe-input">
+          <input type="text" id="bpeInput" value="hello world hello hi" placeholder="输入一些英文">
+          <button id="bpeStep">下一步合并</button>
+          <button id="bpeReset">重置</button>
+        </div>
+        <div class="bpe-status">
+          <span>步骤: <strong id="bpeStepNum">0</strong></span>
+          <span>词表大小: <strong id="bpeVocab">0</strong></span>
+          <span>最频繁对: <strong id="bpePair">—</strong></span>
+        </div>
+        <div class="bpe-tokens" id="bpeTokens"></div>
+        <p class="cap">每点一次合并，会找到当前出现次数最多的相邻 token 对并合并。这就是 BPE 的全部精髓。</p>
+      </div>
+
+      <h3>5.2 实际训练词表</h3>
+      <pre><code class="language-python"># scripts/train_tokenizer.py 核心
+tokenizer = Tokenizer(models.BPE())
+tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+special_tokens = ["&lt;|endoftext|&gt;", "&lt;|im_start|&gt;", "&lt;|im_end|&gt;"]
+
+trainer = trainers.BpeTrainer(
+    vocab_size=6400,
+    special_tokens=special_tokens,
+    initial_alphabet=pre_tokenizers.ByteLevel.alphabet()
+)
+tokenizer.train_from_iterator(read_texts_from_jsonl(data_path), trainer=trainer)
+
+# 验证特殊 token 顺序
+assert tokenizer.token_to_id("&lt;|endoftext|&gt;") == 0
+assert tokenizer.token_to_id("&lt;|im_start|&gt;") == 1
+assert tokenizer.token_to_id("&lt;|im_end|&gt;") == 2</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">conda activate learn-llm
+cd scripts
+python train_tokenizer.py
+# 输出： ../model/tokenizer.json + tokenizer_config.json</code></pre>
+      </div>
+
+      <h3>5.3 ChatML 模板</h3>
+      <p>训练完的分词器会附带一个 Qwen 风格的对话模板（<code>tokenizer_config.json</code> 中的 <code>chat_template</code>）：</p>
+      <pre><code class="language-text">&lt;|im_start|&gt;system
+你是一个有用的助手。&lt;|im_end|&gt;
+&lt;|im_start|&gt;user
+你好&lt;|im_end|&gt;
+&lt;|im_start|&gt;assistant
+你好！我能帮你做什么？&lt;|im_end|&gt;</code></pre>
+      <p>SFT/DPO 阶段都使用这个模板，并配合 <strong>loss_mask</strong> 让模型只学 assistant 部分（见 SFT 章节）。</p>
+    </section>
+
+    <!-- ============== Section 6: Pretrain ============== -->
+    <section id="pretrain" class="section">
+      <h2><span class="num">06</span> 步骤②：预训练（Pretrain）</h2>
+      <p>这是模型学会 <em>"语言"</em> 的阶段。我们用海量无监督文本（Wiki、网页、书籍）训练它做最简单的事：<strong>预测下一个 token</strong>。</p>
+
+      <h3>6.1 任务公式</h3>
+      <div class="formula">
+        \[ \mathcal{L}_{pretrain} = -\frac{1}{T}\sum_{t=1}^{T} \log P_\theta(x_{t+1} \mid x_1, \dots, x_t) \]
+      </div>
+
+      <div class="next-token-demo">
+        <h4>互动演示：理解"下一个 token 预测"</h4>
+        <p>模型见到的输入 X 和目标 Y 是 <em>错位 1 位</em> 的。</p>
+        <div class="ntp-row">
+          <div class="ntp-label">序列：</div>
+          <div class="ntp-tokens">
+            <span>北</span><span>京</span><span>是</span><span>中</span><span>国</span><span>的</span><span>首</span><span>都</span>
+          </div>
+        </div>
+        <div class="ntp-row x">
+          <div class="ntp-label">X (input)：</div>
+          <div class="ntp-tokens">
+            <span>北</span><span>京</span><span>是</span><span>中</span><span>国</span><span>的</span><span>首</span><span class="dim">∅</span>
+          </div>
+        </div>
+        <div class="ntp-row y">
+          <div class="ntp-label">Y (target)：</div>
+          <div class="ntp-tokens">
+            <span class="dim">∅</span><span>京</span><span>是</span><span>中</span><span>国</span><span>的</span><span>首</span><span>都</span>
+          </div>
+        </div>
+        <p class="cap">第 t 个位置预测第 t+1 个 token。所以 <code>X = ids[:-1], Y = ids[1:]</code>。</p>
+      </div>
+
+      <h3>6.2 数据格式</h3>
+      <pre><code class="language-json">// pretrain_hq.jsonl 每行一个 JSON
+{"text": "中华人民共和国是一个位于东亚的国家..."}
+{"text": "Python 是一种解释型、面向对象的编程语言..."}</code></pre>
+
+      <h3>6.3 训练循环核心代码</h3>
+      <pre><code class="language-python"># trainer/train_pretrain.py 核心
+loss_fct = nn.CrossEntropyLoss(reduction='none')
+for step, (X, Y, loss_mask) in enumerate(loader):
+    X, Y, loss_mask = X.to(device), Y.to(device), loss_mask.to(device)
+
+    with autocast_ctx:                       # bfloat16 混合精度
+        res = model(X)                        # forward
+        loss = loss_fct(res.logits.view(-1, vocab_size), Y.view(-1))
+        loss = loss.view(Y.size())
+        loss = (loss * loss_mask).sum() / loss_mask.sum()   # 屏蔽 padding
+        loss += res.aux_loss                  # MoE 辅助损失（无 MoE 时为 0）
+        loss = loss / accumulation_steps      # 梯度累积
+
+    scaler.scale(loss).backward()             # 反向传播
+    if (step + 1) % accumulation_steps == 0:
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # 梯度裁剪
+        scaler.step(optimizer)
+        scaler.update()
+        optimizer.zero_grad(set_to_none=True)</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">conda activate learn-llm
+cd trainer
+python train_pretrain.py \
+    --data_path ../dataset/pretrain_hq.jsonl \
+    --epochs 1 \
+    --batch_size 32 \
+    --learning_rate 5e-4 \
+    --hidden_size 512 \
+    --num_hidden_layers 8
+
+# 多卡 DDP：
+torchrun --nproc_per_node=4 train_pretrain.py --use_wandb</code></pre>
+      </div>
+
+      <div class="callout note">
+        <strong>📊 为什么 lr=5e-4？</strong> 预训练阶段 loss 高、梯度大，可以用相对较大的学习率。<code>get_lr()</code> 还会做余弦退火，到末期降到 lr/10。
+      </div>
+    </section>
+
+    <!-- ============== Section 7: SFT ============== -->
+    <section id="sft" class="section">
+      <h2><span class="num">07</span> 步骤③：SFT 监督微调</h2>
+      <p>预训练模型只会"接龙"，不会"对话"。SFT 把它教成一个会按用户问题回答的助手。</p>
+
+      <h3>7.1 关键差别 vs Pretrain：Loss Mask</h3>
+      <p>SFT 数据是 <strong>问答对</strong>，但我们 <em>只想让模型学习 assistant 的回答部分</em>，不想让它学习"如何提问"。所以使用 <code>loss_mask</code>：</p>
+
+      <div class="mask-demo">
+        <div class="mask-row">
+          <span class="mask-label">Token：</span>
+          <div class="mask-tokens">
+            <span class="mask-tok mask-sys">&lt;|im_start|&gt;</span>
+            <span class="mask-tok mask-sys">user</span>
+            <span class="mask-tok mask-sys">你好</span>
+            <span class="mask-tok mask-sys">&lt;|im_end|&gt;</span>
+            <span class="mask-tok mask-sys">&lt;|im_start|&gt;</span>
+            <span class="mask-tok mask-sys">assistant</span>
+            <span class="mask-tok mask-asst">你好</span>
+            <span class="mask-tok mask-asst">！</span>
+            <span class="mask-tok mask-asst">我</span>
+            <span class="mask-tok mask-asst">是</span>
+            <span class="mask-tok mask-asst">助手</span>
+            <span class="mask-tok mask-asst">&lt;|im_end|&gt;</span>
+          </div>
+        </div>
+        <div class="mask-row">
+          <span class="mask-label">loss_mask：</span>
+          <div class="mask-tokens">
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok dim">0</span>
+            <span class="mask-tok hl">1</span>
+            <span class="mask-tok hl">1</span>
+            <span class="mask-tok hl">1</span>
+            <span class="mask-tok hl">1</span>
+            <span class="mask-tok hl">1</span>
+            <span class="mask-tok hl">1</span>
+          </div>
+        </div>
+        <p class="cap">灰色位置 loss_mask=0（不计入损失），高亮位置 loss_mask=1（计算损失）。</p>
+      </div>
+
+      <h3>7.2 损失函数</h3>
+      <div class="formula">
+        \[ \mathcal{L}_{SFT} = \frac{\sum_t m_t \cdot \text{CE}(\hat{y}_t, y_t)}{\sum_t m_t} \]
+      </div>
+
+      <h3>7.3 数据格式（ChatML）</h3>
+      <pre><code class="language-json">// sft_mini_512.jsonl
+{
+  "conversations": [
+    {"role": "user", "content": "中国的首都是哪里？"},
+    {"role": "assistant", "content": "中国的首都是北京。"}
+  ]
+}</code></pre>
+
+      <h3>7.4 关键代码：动态生成 mask</h3>
+      <pre><code class="language-python"># dataset/lm_dataset.py - SFTDataset
+def _generate_loss_mask(self, input_ids):
+    loss_mask = [0] * len(input_ids)
+    i = 0
+    while i &lt; len(input_ids):
+        # 找到 &lt;|im_start|&gt;assistant 的位置
+        if input_ids[i:i + len(self.bos_id)] == self.bos_id:
+            start = i + len(self.bos_id)
+            end = start
+            # 找到下一个 &lt;|im_end|&gt; 的位置
+            while end &lt; len(input_ids):
+                if input_ids[end:end + len(self.eos_id)] == self.eos_id: break
+                end += 1
+            # 把 assistant 内容标 1
+            for j in range(start + 1, min(end + len(self.eos_id) + 1, self.max_length)):
+                loss_mask[j] = 1
+            i = end + len(self.eos_id)
+        else:
+            i += 1
+    return loss_mask</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">cd trainer
+python train_full_sft.py \
+    --data_path ../dataset/sft_mini_512.jsonl \
+    --from_weight pretrain \
+    --epochs 2 \
+    --batch_size 16 \
+    --learning_rate 5e-7</code></pre>
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ 学习率 5e-7 极低！</strong> 因为预训练模型已经很有能力，SFT 只是微调。学习率太大会"灾难性遗忘"。这是 LLM 微调的通用直觉。
+      </div>
+    </section>
+
+    <!-- ============== Section 8: LoRA ============== -->
+    <section id="lora" class="section">
+      <h2><span class="num">08</span> 步骤④：LoRA 参数高效微调</h2>
+      <p>LoRA 让你只训练 <strong>~1% 的参数</strong> 就能让模型适应新领域（医疗、客服、人设...）。它的数学非常优雅。</p>
+
+      <h3>8.1 LoRA 核心思想</h3>
+      <p>对每一个原本的线性层 \(W \in \mathbb{R}^{d \times d}\)，<strong>冻结 W</strong>，并加上一个低秩分解的"补丁"：</p>
+      <div class="formula">
+        \[ h = W x + \Delta W\, x = W x + B A x, \quad A \in \mathbb{R}^{r\times d},\ B \in \mathbb{R}^{d\times r},\ r \ll d \]
+      </div>
+
+      <div class="lora-demo">
+        <h4>互动演示：调整秩 r 看参数量变化</h4>
+        <div class="lora-controls">
+          <label>原始矩阵维度 d: <input type="range" id="loraD" min="64" max="1024" step="64" value="512"><span id="loraDVal">512</span></label>
+          <label>LoRA 秩 r: <input type="range" id="loraR" min="1" max="64" value="8"><span id="loraRVal">8</span></label>
+        </div>
+        <div class="lora-stats">
+          <div class="lora-stat">
+            <div class="lora-stat-label">原始参数量 (W)</div>
+            <div class="lora-stat-num" id="loraOrig">262,144</div>
+          </div>
+          <div class="lora-stat">
+            <div class="lora-stat-label">LoRA 参数量 (A+B)</div>
+            <div class="lora-stat-num" id="loraNew">8,192</div>
+          </div>
+          <div class="lora-stat">
+            <div class="lora-stat-label">压缩比</div>
+            <div class="lora-stat-num" id="loraRatio">3.13%</div>
+          </div>
+        </div>
+        <svg id="loraSvg" viewBox="0 0 700 240"></svg>
+      </div>
+
+      <h3>8.2 关键实现</h3>
+      <pre><code class="language-python"># model/model_lora.py
+class LoRA(nn.Module):
+    def __init__(self, in_features, out_features, rank):
+        super().__init__()
+        self.A = nn.Linear(in_features, rank, bias=False)
+        self.B = nn.Linear(rank, out_features, bias=False)
+        self.A.weight.data.normal_(mean=0.0, std=0.02)   # 高斯初始化
+        self.B.weight.data.zero_()                       # B 初始化为 0 → 启动时 ΔW=0
+
+    def forward(self, x):
+        return self.B(self.A(x))
+
+
+def apply_lora(model, rank=8):
+    for name, module in model.named_modules():
+        if isinstance(module, nn.Linear) and module.weight.shape[0] == module.weight.shape[1]:
+            lora = LoRA(module.weight.shape[0], module.weight.shape[1], rank=rank).to(model.device)
+            setattr(module, "lora", lora)
+            original_forward = module.forward
+            def forward_with_lora(x, layer1=original_forward, layer2=lora):
+                return layer1(x) + layer2(x)     # h = W x + B A x
+            module.forward = forward_with_lora</code></pre>
+
+      <h3>8.3 训练时只反传 LoRA 参数</h3>
+      <pre><code class="language-python"># trainer/train_lora.py
+apply_lora(model)
+for name, param in model.named_parameters():
+    param.requires_grad = ('lora' in name)         # 只训练 LoRA 参数
+lora_params = [p for n, p in model.named_parameters() if 'lora' in n]
+optimizer = optim.AdamW(lora_params, lr=1e-4)      # 注意 lr 比 SFT 大很多</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">cd trainer
+# 训练一个"医疗"领域 LoRA
+python train_lora.py \
+    --data_path ../dataset/lora_medical.jsonl \
+    --lora_name lora_medical \
+    --from_weight full_sft \
+    --epochs 50 --batch_size 32 --learning_rate 1e-4
+
+# 推理时加载 LoRA
+cd ..
+python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
+      </div>
+    </section>
+
+    <!-- ============== Section 9: 知识蒸馏 ============== -->
+    <section id="distill" class="section">
+      <h2><span class="num">09</span> 步骤⑤：知识蒸馏（Logit-level）</h2>
+      <p>把一个大老师模型（如 hidden=768、16 层）的"软标签"分布迁移到小学生模型（hidden=512、8 层）。这是 <em>模型压缩</em> 的经典手段。</p>
+
+      <h3>9.1 核心损失：软标签 + 温度</h3>
+      <div class="formula">
+        \[ \mathcal{L} = \alpha \cdot \mathcal{L}_{CE}(p_s, y) + (1-\alpha) \cdot T^2 \cdot \mathrm{KL}\!\left(\sigma\!\left(\tfrac{z_s}{T}\right)\,\|\,\sigma\!\left(\tfrac{z_t}{T}\right)\right) \]
+      </div>
+
+      <div class="distill-demo">
+        <h4>互动演示：温度 T 的作用</h4>
+        <p>温度越高，老师的输出概率越"平缓"，包含的暗知识就越多（"狗"和"猫"的概率都不那么靠近 0/1）。</p>
+        <div class="distill-controls">
+          <label>温度 T: <input type="range" id="distillT" min="0.5" max="5" step="0.1" value="1.5"><span id="distillTVal">1.5</span></label>
+        </div>
+        <div class="distill-bars" id="distillBars"></div>
+      </div>
+
+      <h3>9.2 关键代码</h3>
+      <pre><code class="language-python"># trainer/train_distillation.py
+def distillation_loss(student_logits, teacher_logits, temperature=1.0):
+    with torch.no_grad():
+        teacher_probs = F.softmax(teacher_logits / temperature, dim=-1).detach()
+    student_log_probs = F.log_softmax(student_logits / temperature, dim=-1)
+    kl = F.kl_div(student_log_probs, teacher_probs, reduction='batchmean')
+    return (temperature ** 2) * kl
+
+# 总损失：硬标签 CE + 软标签 KL
+loss = alpha * ce_loss + (1 - alpha) * distill_loss</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">python train_distillation.py \
+    --student_hidden_size 512 \
+    --teacher_hidden_size 768 --teacher_num_layers 16 \
+    --alpha 0.5 --temperature 1.5</code></pre>
+      </div>
+    </section>
+
+    <!-- ============== Section 10: DPO ============== -->
+    <section id="dpo" class="section">
+      <h2><span class="num">10</span> 步骤⑥：DPO 直接偏好优化</h2>
+      <p>DPO 是一种 <strong>不需要 RL 框架</strong> 就能让模型对齐人类偏好的算法。它把"提高好回答概率，降低坏回答概率"的目标直接转成一个简单的二分类损失。</p>
+
+      <h3>10.1 数据格式</h3>
+      <pre><code class="language-json">{
+  "chosen":   [{"role":"user","content":"..."},{"role":"assistant","content":"好回答"}],
+  "rejected": [{"role":"user","content":"..."},{"role":"assistant","content":"坏回答"}]
+}</code></pre>
+
+      <h3>10.2 损失函数</h3>
+      <div class="formula">
+        \[ \mathcal{L}_{DPO} = -\mathbb{E}\Big[\log\sigma\Big(\beta\big(\log\frac{\pi_\theta(y_w|x)}{\pi_{ref}(y_w|x)} - \log\frac{\pi_\theta(y_l|x)}{\pi_{ref}(y_l|x)}\big)\Big)\Big] \]
+      </div>
+      <p>核心思想：让 <strong>策略模型</strong> 相对于 <strong>参考模型</strong> 在 <em>好回答 \(y_w\)</em> 上的对数概率增加，在 <em>坏回答 \(y_l\)</em> 上的对数概率减少。</p>
+
+      <h3>10.3 关键代码</h3>
+      <pre><code class="language-python"># trainer/train_dpo.py
+def dpo_loss(ref_log_probs, policy_log_probs, mask, beta):
+    seq_lengths = mask.sum(dim=1, keepdim=True).clamp_min(1e-8)
+    ref_log_probs    = (ref_log_probs * mask).sum(1) / seq_lengths.squeeze()
+    policy_log_probs = (policy_log_probs * mask).sum(1) / seq_lengths.squeeze()
+
+    bs = ref_log_probs.shape[0]
+    chosen_ref,    reject_ref    = ref_log_probs[:bs//2],    ref_log_probs[bs//2:]
+    chosen_policy, reject_policy = policy_log_probs[:bs//2], policy_log_probs[bs//2:]
+
+    pi_logratios  = chosen_policy - reject_policy
+    ref_logratios = chosen_ref    - reject_ref
+    logits = pi_logratios - ref_logratios
+    return -F.logsigmoid(beta * logits).mean()</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">python train_dpo.py \
+    --data_path ../dataset/dpo.jsonl \
+    --from_weight full_sft \
+    --learning_rate 4e-8 \
+    --beta 0.1</code></pre>
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ 注意：</strong> DPO 学习率必须极低（≤5e-8），否则会破坏 SFT 阶段习得的能力（"alignment tax"）。
+      </div>
+    </section>
+
+    <!-- ============== Section 11: 推理蒸馏 ============== -->
+    <section id="reason" class="section">
+      <h2><span class="num">11</span> 步骤⑦：R1 风格推理蒸馏</h2>
+      <p>让模型学会 <strong>"先思考再回答"</strong>。DeepSeek-R1 的关键发现是：在数据中插入 <code>&lt;think&gt;…&lt;/think&gt;&lt;answer&gt;…&lt;/answer&gt;</code> 标签，能让模型养成显式的链式思考习惯。</p>
+
+      <h3>11.1 数据形式</h3>
+      <pre><code class="language-text">user: 1+1=?
+assistant: &lt;think&gt;
+我需要计算 1+1。这是基本算术。1+1 应该等于 2。
+&lt;/think&gt;
+&lt;answer&gt;2&lt;/answer&gt;</code></pre>
+
+      <h3>11.2 关键技巧：标签 token 加权 10 倍</h3>
+      <p>为了让模型 <strong>稳定地</strong> 输出 <code>&lt;think&gt;</code>/<code>&lt;answer&gt;</code> 等结构标签，作者把这些 token 的损失权重 ×10：</p>
+
+      <div class="formula">
+        \[ \mathcal{L} = \frac{\sum_t w_t \cdot \mathrm{CE}(\hat{y}_t, y_t)}{\sum_t m_t}, \quad w_t = \begin{cases} 10 & y_t \in \{\text{<think>, </think>, <answer>, </answer>}\} \\ 1 & \text{其他} \end{cases} \]
+      </div>
+
+      <pre><code class="language-python"># trainer/train_distill_reason.py 关键片段
+sp_ids = torch.isin(Y.view(-1),
+                    torch.tensor(start_of_think_ids + end_of_think_ids
+                                 + start_of_answer_ids + end_of_answer_ids).to(device))
+loss_mask = loss_mask.view(-1)
+loss_mask_sum = loss_mask.sum()
+loss_mask[sp_ids] = 10                           # ← 关键这一行
+loss_mask = loss_mask.view(Y.size())
+loss = (loss * loss_mask).sum() / loss_mask_sum</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash">python train_distill_reason.py \
+    --data_path ../dataset/r1_mix_1024.jsonl \
+    --from_weight dpo \
+    --max_seq_len 1024 \
+    --learning_rate 1e-6</code></pre>
+      </div>
+    </section>
+
+    <!-- ============== Section 12: RLHF ============== -->
+    <section id="rlhf" class="section">
+      <h2><span class="num">12</span> 步骤⑧：RLHF 强化学习对齐</h2>
+      <p>到了这里，我们想用 <strong>奖励模型</strong> 给生成的内容打分，并通过强化学习推动模型生成更高分的回答。MiniMind 提供三种主流方案：PPO / GRPO / SPO。</p>
+
+      <h3>12.1 共同点</h3>
+      <ul class="bullets">
+        <li>都需要一个 <strong>外部奖励模型</strong>（默认 <code>internlm2-1_8b-reward</code>），对生成内容打分 R。</li>
+        <li>对推理模型还会附加 <strong>格式奖励</strong>：检查 <code>&lt;think&gt;</code>/<code>&lt;answer&gt;</code> 是否成对出现。</li>
+        <li>都使用一个 <strong>参考模型</strong>（冻结的 SFT/Reason 模型）做 KL 锚点，防止策略偏离太远。</li>
+      </ul>
+
+      <h3 id="rlhf-ppo">12.2 PPO — 经典 Actor-Critic</h3>
+      <p>PPO 用 <strong>四个模型</strong>：Actor（被训练）、Old Actor（计算 ratio）、Reference（KL 锚定）、Critic（值函数）+ 一个外部 Reward Model。</p>
+
+      <div class="formula">
+        \[ \mathcal{L}_{PPO} = -\mathbb{E}\!\big[\min(r_t A_t,\ \mathrm{clip}(r_t,1-\epsilon,1+\epsilon)A_t)\big] + c_v\, \mathrm{MSE}(V,R) + \beta\, \mathrm{KL}(\pi\|\pi_{ref}) \]
+      </div>
+      <p>其中重要性比 \(r_t = e^{\log\pi_\theta - \log\pi_{old}}\)，优势 \(A_t = R - V(s)\)。</p>
+
+      <pre><code class="language-python">advantages = rewards - values.detach()
+ratio = torch.exp(actor_logp - old_logp)
+surr1 = ratio * advantages
+surr2 = torch.clamp(ratio, 1 - clip_eps, 1 + clip_eps) * advantages
+policy_loss = -torch.min(surr1, surr2).mean()
+value_loss  = F.mse_loss(values, rewards)
+kl_ref      = (actor_logp - ref_logp).mean()
+loss = policy_loss + vf_coef * value_loss + kl_coef * kl_ref</code></pre>
+
+      <h3 id="rlhf-grpo">12.3 GRPO — 群组相对策略优化</h3>
+      <p>DeepSeek 提出的简化方案：对同一个 prompt <strong>采样 G=8 条回答</strong>，用组内归一化代替 Critic 网络，从而只训练 Actor。</p>
+
+      <div class="formula">
+        \[ A_{i,j} = \mathrm{clip}\!\left(\frac{R_{i,j}-\mu_i}{\sigma_i+\epsilon},\,-10,\,10\right) \]
+      </div>
+
+      <div class="grpo-demo">
+        <h4>互动演示：组内归一化</h4>
+        <p>每个 prompt 生成 8 个回答，用组的均值和方差归一化得到优势 A。</p>
+        <button id="grpoSample">🎲 重新采样奖励</button>
+        <div class="grpo-grid" id="grpoGrid"></div>
+      </div>
+
+      <pre><code class="language-python">grouped_rewards = rewards.view(-1, num_generations)        # [B, G]
+mean_r = grouped_rewards.mean(1).repeat_interleave(G)
+std_r  = grouped_rewards.std(1).repeat_interleave(G)
+advantages = torch.clamp((rewards - mean_r) / (std_r + 1e-4), -10, 10)
+
+kl_div  = ref_logp - policy_logp
+per_tok_kl = torch.exp(kl_div) - kl_div - 1
+per_tok_loss = -(torch.exp(policy_logp - policy_logp.detach()) * advantages.unsqueeze(1)
+                 - beta * per_tok_kl)
+loss = ((per_tok_loss * mask).sum(1) / mask.sum(1)).mean()</code></pre>
+
+      <h3 id="rlhf-spo">12.4 SPO — 自适应基线</h3>
+      <p>每个 prompt 只生成 <strong>1 条回答</strong>，用一个不断更新的 Beta 分布作为基线（自适应 baseline）。比 GRPO 更省显存，比 REINFORCE 更稳定。</p>
+
+      <pre><code class="language-python">class AutoAdaptiveValueTracker:
+    def update(self, rewards, cur_logprobs, response_masks):
+        rho = self.compute_rho(((cur_logprobs * response_masks).sum() / response_masks.sum()).item())
+        normalized_rewards = (rewards + 3.0) / 6.0
+        avg_normalized_reward = normalized_rewards.mean().item()
+        self.alpha = rho * self.alpha + avg_normalized_reward
+        self.beta  = rho * self.beta  + (1 - avg_normalized_reward)
+        return rho
+
+# 使用 Beta 分布的均值 b = α/(α+β) 作为基线
+A = R - (b * 2 * scale - scale)</code></pre>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 运行命令</div>
+        <pre><code class="language-bash"># PPO
+python train_ppo.py --reasoning 1 --clip_epsilon 0.1 \
+    --reward_model_path ../../internlm2-1_8b-reward
+
+# GRPO
+python train_grpo.py --num_generations 8 --beta 0.02 \
+    --reward_model_path ../../internlm2-1_8b-reward
+
+# SPO
+python train_spo.py --beta 0.02 \
+    --reward_model_path ../../internlm2-1_8b-reward</code></pre>
+      </div>
+
+      <div class="callout">
+        <strong>三者对比：</strong>
+        <ul class="bullets">
+          <li><strong>PPO</strong>：4 模型 + 1 Reward，最复杂但最经典。</li>
+          <li><strong>GRPO</strong>：3 模型 + 1 Reward，去 Critic 用群组采样代替。</li>
+          <li><strong>SPO</strong>：2 模型 + 1 Reward，用自适应 Beta 基线，最轻量。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ============== Section 13: MoE ============== -->
+    <section id="moe" class="section">
+      <h2><span class="num">13</span> MoE 专家混合（Mixture of Experts）</h2>
+      <p>MoE 让每个 token 只用 <strong>少数专家</strong> 来处理，实现"参数量大、计算量小"的目标。MiniMind 默认是 4 个路由专家 + 1 个共享专家，每个 token 选 top-2。</p>
+
+      <h3>13.1 整体结构</h3>
+
+      <div class="moe-diagram">
+        <div class="moe-input">输入 token x</div>
+        <div class="moe-arrow">↓</div>
+        <div class="moe-gate">
+          <div class="moe-gate-label">Gate 网络</div>
+          <div class="moe-gate-scores">softmax → top-k</div>
+        </div>
+        <div class="moe-experts">
+          <div class="moe-expert" data-id="0">专家 0</div>
+          <div class="moe-expert" data-id="1">专家 1</div>
+          <div class="moe-expert" data-id="2">专家 2</div>
+          <div class="moe-expert" data-id="3">专家 3</div>
+          <div class="moe-expert shared" data-id="s">共享专家</div>
+        </div>
+        <div class="moe-arrow">↓</div>
+        <div class="moe-output">加权求和 + 共享专家输出</div>
+      </div>
+
+      <h3>13.2 互动演示：Top-K 路由</h3>
+      <div class="moe-routing-demo">
+        <p>下面我们模拟 8 个 token 的路由，每个 token 通过 Gate 得到 4 个专家得分，再选出 top-2。</p>
+        <button id="moeReroll">🎲 重新生成 token 路由</button>
+        <div class="moe-route-grid" id="moeRouteGrid"></div>
+        <div class="moe-load" id="moeLoad"></div>
+      </div>
+
+      <h3>13.3 Gate 网络代码</h3>
+      <pre><code class="language-python">class MoEGate(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.top_k = config.num_experts_per_tok          # 2
+        self.n_routed_experts = config.n_routed_experts  # 4
+        self.weight = nn.Parameter(torch.empty((self.n_routed_experts, config.hidden_size)))
+        init.kaiming_uniform_(self.weight, a=math.sqrt(5))
+
+    def forward(self, hidden_states):
+        h = hidden_states.view(-1, hidden_states.shape[-1])
+        logits = F.linear(h, self.weight, None)              # [N, n_experts]
+        scores = logits.softmax(dim=-1)
+        topk_weight, topk_idx = torch.topk(scores, k=self.top_k, dim=-1)
+        if self.norm_topk_prob:                              # 重新归一化 top-k 概率
+            topk_weight = topk_weight / (topk_weight.sum(-1, keepdim=True) + 1e-20)
+        # 计算辅助负载均衡损失（防止专家"摸鱼"）
+        ...
+        return topk_idx, topk_weight, aux_loss</code></pre>
+
+      <h3>13.4 辅助损失：负载均衡</h3>
+      <p>没有这个损失，模型可能只用 1-2 个"明星专家"，其他都闲着。辅助损失推动每个专家被选中的频率均匀。</p>
+      <div class="formula">
+        \[ \mathcal{L}_{aux} = \alpha \cdot \sum_{i=1}^{N} f_i \cdot P_i, \quad f_i = \frac{N}{T \cdot K}\sum_t \mathbb{1}[i \in \text{TopK}_t],\ P_i = \frac{1}{T}\sum_t s_{t,i} \]
+      </div>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 启用 MoE 训练</div>
+        <pre><code class="language-bash">python train_pretrain.py --use_moe 1
+python train_full_sft.py --use_moe 1 --from_weight pretrain
+# 模型权重命名带 _moe 后缀：pretrain_512_moe.pth</code></pre>
+      </div>
+    </section>
+
+    <!-- ============== Section 14: 互动实验室 ============== -->
+    <section id="playground" class="section">
+      <h2><span class="num">14</span> 互动实验室</h2>
+      <p>本节集中所有可交互模块，帮你直观感受 LLM 的内部机理。</p>
+
+      <h3>14.1 注意力分数可视化</h3>
+      <p>下面是一个 6 token 的因果注意力。每行是一个查询，颜色越深代表权重越大。注意 <strong>下三角</strong> 结构 —— 这就是因果掩码。</p>
+      <div class="attn-demo">
+        <button id="attnReroll">🔄 重新采样</button>
+        <div class="attn-tokens" id="attnTokens">
+          <span>北</span><span>京</span><span>是</span><span>中</span><span>国</span><span>的</span>
+        </div>
+        <div class="attn-grid" id="attnGrid"></div>
+      </div>
+
+      <h3>14.2 Tokenizer 体验</h3>
+      <p>输入一段中英混合文本，看 BPE（这里用简化模拟）会切成什么样的子词：</p>
+      <div class="tok-playground">
+        <textarea id="tokInput" rows="3">MiniMind 是一个 26M 参数的小模型。Hello World!</textarea>
+        <button id="tokRun">分词</button>
+        <div class="tok-out" id="tokOut"></div>
+        <div class="tok-stats" id="tokStats"></div>
+      </div>
+
+      <h3>14.3 训练 Loss 曲线（示意）</h3>
+      <div class="loss-charts">
+        <div class="loss-card">
+          <div class="loss-title">Pretrain Loss</div>
+          <svg class="loss-svg" id="lossPretrain" viewBox="0 0 300 150"></svg>
+          <div class="loss-meta">起始 ~7.5 → 收敛 ~2.3，1 个 epoch 约 4 万步</div>
+        </div>
+        <div class="loss-card">
+          <div class="loss-title">SFT Loss</div>
+          <svg class="loss-svg" id="lossSFT" viewBox="0 0 300 150"></svg>
+          <div class="loss-meta">起始 ~3.2 → 收敛 ~1.4</div>
+        </div>
+        <div class="loss-card">
+          <div class="loss-title">DPO Loss</div>
+          <svg class="loss-svg" id="lossDPO" viewBox="0 0 300 150"></svg>
+          <div class="loss-meta">起始 ~0.69 (=ln 2) → 缓慢下降</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============== Section 15: 命令速查 ============== -->
+    <section id="commands" class="section">
+      <h2><span class="num">15</span> 命令速查表</h2>
+      <p>把整个训练管道串起来。所有命令都在 <code>conda activate learn-llm</code> 之后执行。</p>
+
+      <table class="cmd-table">
+        <thead>
+          <tr><th>阶段</th><th>命令</th><th>输入</th><th>输出</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>① 分词器</td>
+            <td><code>cd scripts && python train_tokenizer.py</code></td>
+            <td>pretrain_hq.jsonl</td>
+            <td>tokenizer.json</td>
+          </tr>
+          <tr>
+            <td>② 预训练</td>
+            <td><code>cd trainer && python train_pretrain.py</code></td>
+            <td>pretrain_hq.jsonl</td>
+            <td>pretrain_512.pth</td>
+          </tr>
+          <tr>
+            <td>③ SFT</td>
+            <td><code>python train_full_sft.py --from_weight pretrain</code></td>
+            <td>sft_mini_512.jsonl</td>
+            <td>full_sft_512.pth</td>
+          </tr>
+          <tr>
+            <td>④ LoRA</td>
+            <td><code>python train_lora.py --lora_name lora_medical</code></td>
+            <td>lora_medical.jsonl</td>
+            <td>lora_medical_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑤ 蒸馏</td>
+            <td><code>python train_distillation.py</code></td>
+            <td>sft_mini_512.jsonl</td>
+            <td>distill_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑥ DPO</td>
+            <td><code>python train_dpo.py --from_weight full_sft</code></td>
+            <td>dpo.jsonl</td>
+            <td>dpo_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑦ 推理蒸馏</td>
+            <td><code>python train_distill_reason.py --from_weight dpo</code></td>
+            <td>r1_mix_1024.jsonl</td>
+            <td>reason_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑧ PPO</td>
+            <td><code>python train_ppo.py --reasoning 1</code></td>
+            <td>rlaif-mini.jsonl + 奖励模型</td>
+            <td>ppo_actor_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑧ GRPO</td>
+            <td><code>python train_grpo.py --num_generations 8</code></td>
+            <td>rlaif-mini.jsonl + 奖励模型</td>
+            <td>grpo_512.pth</td>
+          </tr>
+          <tr>
+            <td>⑧ SPO</td>
+            <td><code>python train_spo.py</code></td>
+            <td>rlaif-mini.jsonl + 奖励模型</td>
+            <td>spo_512.pth</td>
+          </tr>
+          <tr class="highlight-row">
+            <td>🧪 推理</td>
+            <td><code>python eval_llm.py --weight full_sft</code></td>
+            <td>—</td>
+            <td>命令行对话</td>
+          </tr>
+          <tr class="highlight-row">
+            <td>🌐 Web UI</td>
+            <td><code>cd scripts && streamlit run web_demo.py</code></td>
+            <td>HuggingFace 格式权重目录</td>
+            <td>http://localhost:8501</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ============== Section 16: 术语表 ============== -->
+    <section id="glossary" class="section">
+      <h2><span class="num">16</span> 术语表</h2>
+      <div class="glossary">
+        <div class="term"><dt>Token</dt><dd>分词后的最小处理单元。例如"北京"可能是 1 个 token，也可能被切成 2 个。</dd></div>
+        <div class="term"><dt>Vocab Size</dt><dd>词表大小。MiniMind 用 6400，相比主流模型（3 万~15 万）极小，让 LM Head 占用参数极少。</dd></div>
+        <div class="term"><dt>Embedding</dt><dd>把整数 token id 映射到稠密向量的矩阵。MiniMind 把 Embedding 与 LM Head 权重共享，节省参数。</dd></div>
+        <div class="term"><dt>Causal Mask</dt><dd>下三角掩码，防止 token t 看到 t+1 之后的内容。是 GPT 系列的核心。</dd></div>
+        <div class="term"><dt>RoPE</dt><dd>Rotary Position Embedding。把位置信息编码成旋转矩阵，可外推。</dd></div>
+        <div class="term"><dt>RMSNorm</dt><dd>去掉减均值的 LayerNorm 变体，更省更快。</dd></div>
+        <div class="term"><dt>GQA</dt><dd>Grouped Query Attention。Q 头数 ≥ KV 头数，减少 KV-Cache 显存。</dd></div>
+        <div class="term"><dt>SwiGLU</dt><dd>FFN 激活函数 SiLU 与门控乘积，比纯 ReLU 更强。</dd></div>
+        <div class="term"><dt>MoE</dt><dd>Mixture of Experts。每 token 只激活少数专家，参数量 ↑ 计算量 ↓。</dd></div>
+        <div class="term"><dt>KV-Cache</dt><dd>推理时缓存历史 K、V，避免重复计算，关键的解码加速手段。</dd></div>
+        <div class="term"><dt>LoRA</dt><dd>Low-Rank Adaptation。冻结主体，加可训练低秩矩阵适配新任务。</dd></div>
+        <div class="term"><dt>SFT</dt><dd>Supervised Fine-Tuning。监督微调，用对话对让基座变助手。</dd></div>
+        <div class="term"><dt>DPO</dt><dd>Direct Preference Optimization。无 RL 框架的偏好对齐算法。</dd></div>
+        <div class="term"><dt>PPO</dt><dd>Proximal Policy Optimization。RLHF 经典方案，4 个模型同时训练。</dd></div>
+        <div class="term"><dt>GRPO</dt><dd>Group Relative Policy Optimization。DeepSeek 提出，省去 Critic。</dd></div>
+        <div class="term"><dt>SPO</dt><dd>Self-play Policy Optimization。用 Beta 分布做自适应 baseline。</dd></div>
+        <div class="term"><dt>KL Divergence</dt><dd>衡量两个概率分布的差异。RLHF 中用来防止策略偏离 SFT 模型太远。</dd></div>
+        <div class="term"><dt>Auxiliary Loss</dt><dd>MoE 中防止专家"塌缩"为只用 1-2 个的负载均衡损失。</dd></div>
+        <div class="term"><dt>BPE</dt><dd>Byte-Pair Encoding。从字节开始反复合并最高频对的分词算法。</dd></div>
+        <div class="term"><dt>YaRN</dt><dd>RoPE 的一种长度外推技术，用线性 ramp 调节频率因子。</dd></div>
+      </div>
+    </section>
+
+    <footer class="foot">
+      <p>本教程基于 <a href="https://github.com/jingyaogong/minimind" target="_blank">jingyaogong/minimind</a> · MIT License。</p>
+      <p>建议结合 <code>README.md</code> 与源码一起阅读。如有疑问，可以直接修改并运行对应的 <code>.py</code> 文件来验证。</p>
+      <p class="signature">🎉 学习愉快！— Crafted with care · 2026</p>
+    </footer>
+
+  </main>
+</div>
+
+<!-- 模块详解弹窗 -->
+<div class="modal" id="modal">
+  <div class="modal-content">
+    <div class="modal-close" id="modalClose">×</div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<!-- 脚本 -->
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js"></script>
+<script src="script.js"></script>
+
+</body>
+</html>
