@@ -19,7 +19,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initTokPlayground();
   initLossCharts();
   initPipelineNavigation();
-  initTrainingLog();   // 新增：真实训练日志模拟器
+  initTrainingLog();   // 真实训练日志模拟器
+  initLab();           // 实时实验台（连 Flask 后端，离线降级）
 });
 
 /* ---------- KaTeX 渲染 ---------- */
@@ -1041,3 +1042,433 @@ function initTrainingLog() {
   stopBtn.addEventListener('click', stop);
   stageSelect.addEventListener('change', stop);
 }
+
+
+/* =========================================================================
+ *  实时实验台 (Lab)
+ *  - 自动检测 Flask 后端是否在线
+ *  - 在线：调用真实 minimind 推理、训练
+ *  - 离线：降级到本地"模拟模式"，照样能体验
+ * ========================================================================= */
+
+const LAB = {
+  backend: null,           // 'online' | 'offline'
+  apiBase: '',             // 默认同源；后端启动时会自动匹配
+  trainEvtSource: null,
+  chatEvtSource: null,
+  statusTimer: null,
+};
+
+async function initLab() {
+  // 1) 检测后端
+  await labProbe();
+  // 2) 绑定 UI 事件
+  labBindUI();
+  // 3) 状态轮询
+  if (LAB.backend === 'online') {
+    LAB.statusTimer = setInterval(labRefreshStatus, 5000);
+    labRefreshStatus();
+  }
+}
+
+async function labProbe() {
+  // 优先尝试同源（如果用户用 server.py 直接打开页面就是这种情况）
+  const candidates = [
+    location.origin,                          // 同源
+    'http://localhost:8765',                  // server.py 默认端口
+    'http://127.0.0.1:8765',
+  ];
+  for (const base of candidates) {
+    try {
+      const r = await fetch(base + '/api/health', { signal: AbortSignal.timeout(800) });
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok) {
+          LAB.backend = 'online';
+          LAB.apiBase = base;
+          labSetBadge('online');
+          return;
+        }
+      }
+    } catch (e) { /* keep trying */ }
+  }
+  LAB.backend = 'offline';
+  LAB.apiBase = '';
+  labSetBadge('offline');
+}
+
+function labSetBadge(state) {
+  const pill = document.getElementById('labPill');
+  const dot = document.getElementById('labStatusDot');
+  if (state === 'online') {
+    if (pill) { pill.textContent = '🟢 后端在线'; pill.className = 'lab-pill online'; }
+    if (dot) dot.classList.add('on');
+  } else {
+    if (pill) { pill.textContent = '🟡 离线模式（仅模拟）'; pill.className = 'lab-pill offline'; }
+    if (dot) dot.classList.remove('on');
+  }
+  const backendEl = document.getElementById('labBackend');
+  if (backendEl) backendEl.textContent = state === 'online' ? `✅ 在线 @ ${LAB.apiBase}` : '🟡 离线（启动 server.py 后刷新）';
+}
+
+async function labRefreshStatus() {
+  if (LAB.backend !== 'online') return;
+  try {
+    const r = await fetch(LAB.apiBase + '/api/status');
+    const j = await r.json();
+    document.getElementById('labDevice').textContent = j.device + (j.cuda_available ? ' ✓' : '');
+    document.getElementById('labGPU').textContent = j.gpu
+      ? `${j.gpu.name} (${j.gpu.mem_alloc_gb}/${j.gpu.mem_total_gb} GB 已用)` : '无 CUDA';
+    if (j.loaded_model) {
+      const m = j.loaded_model;
+      document.getElementById('labLoaded').innerHTML =
+        `${m.weight}_${m.hidden_size}${m.use_moe ? '_moe' : ''} · ${m.params_m} M 参数` +
+        (m.lora ? ` · LoRA: <code>${m.lora}</code>` : '');
+    } else {
+      document.getElementById('labLoaded').textContent = '未加载（点击"加载到 GPU"）';
+    }
+    if (j.weights && j.weights.length) {
+      document.getElementById('labWeights').innerHTML = j.weights
+        .map(w => `<code title="${w.size_mb} MB">${w.name}</code>`).join(' ');
+    } else {
+      document.getElementById('labWeights').textContent = '⚠️ ../out/ 中没有 .pth 文件，先训一个吧！';
+    }
+  } catch (e) {
+    LAB.backend = 'offline';
+    labSetBadge('offline');
+  }
+}
+
+function labBindUI() {
+  // 滑块联动
+  bindRange('labTemp', 'labTempVal');
+  bindRange('labTopP', 'labTopPVal');
+
+  // 加载模型
+  document.getElementById('labLoadBtn')?.addEventListener('click', labLoadModel);
+
+  // 聊天
+  document.getElementById('labSendBtn')?.addEventListener('click', labSendChat);
+  document.getElementById('labClearBtn')?.addEventListener('click', () => {
+    document.getElementById('labChatWindow').innerHTML =
+      '<div class="lab-chat-empty">👋 加载模型后即可开始对话。</div>';
+  });
+  document.getElementById('labChatInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      labSendChat();
+    }
+  });
+  document.querySelectorAll('.lab-preset').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('labChatInput').value = b.getAttribute('data-text');
+    });
+  });
+
+  // 训练
+  document.getElementById('labTrainStart')?.addEventListener('click', labTrainStart);
+  document.getElementById('labTrainStop')?.addEventListener('click', labTrainStop);
+
+  // Tokenizer
+  document.getElementById('labTokBtn')?.addEventListener('click', labTokenize);
+}
+
+function bindRange(rangeId, valId) {
+  const r = document.getElementById(rangeId);
+  const v = document.getElementById(valId);
+  if (!r || !v) return;
+  v.textContent = r.value;
+  r.addEventListener('input', () => v.textContent = r.value);
+}
+
+async function labLoadModel() {
+  const btn = document.getElementById('labLoadBtn');
+  const statusEl = document.getElementById('labLoadStatus');
+  const body = {
+    weight: document.getElementById('labWeight').value,
+    hidden_size: +document.getElementById('labHidden').value,
+    num_hidden_layers: +document.getElementById('labLayers').value,
+    use_moe: document.getElementById('labMoE').checked,
+    lora_weight: document.getElementById('labLora').value
+  };
+
+  if (LAB.backend !== 'online') {
+    statusEl.innerHTML = '🟡 离线模式：使用前端模拟器替代。';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = '⏳ 正在加载…';
+  statusEl.innerHTML = '⏳ 正在加载权重到显存...';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/load', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    if (j.ok) {
+      const m = j.meta;
+      statusEl.innerHTML = `✅ 加载成功：<strong>${m.weight}_${m.hidden_size}</strong>${m.use_moe ? ' (MoE)' : ''} · ${m.params_m} M 参数 · ${m.device}`;
+      labRefreshStatus();
+    } else {
+      statusEl.innerHTML = `❌ 加载失败：${j.error || '未知错误'}`;
+    }
+  } catch (e) {
+    statusEl.innerHTML = `❌ 网络错误：${e.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '📥 加载到 GPU';
+  }
+}
+
+async function labSendChat() {
+  const input = document.getElementById('labChatInput');
+  const win = document.getElementById('labChatWindow');
+  const meta = document.getElementById('labChatMeta');
+  const sendBtn = document.getElementById('labSendBtn');
+  const prompt = input.value.trim();
+  if (!prompt) return;
+
+  // 移除 empty 占位
+  const empty = win.querySelector('.lab-chat-empty');
+  if (empty) empty.remove();
+
+  // 用户气泡
+  const userBubble = document.createElement('div');
+  userBubble.className = 'lab-msg user';
+  userBubble.innerHTML = `<div class="lab-msg-avatar">👶</div><div class="lab-msg-body">${escapeHtml(prompt)}</div>`;
+  win.appendChild(userBubble);
+
+  // AI 气泡（占位）
+  const aiBubble = document.createElement('div');
+  aiBubble.className = 'lab-msg assistant';
+  aiBubble.innerHTML = `<div class="lab-msg-avatar">🤖</div><div class="lab-msg-body" data-streaming="1">⏳</div>`;
+  win.appendChild(aiBubble);
+  win.scrollTop = win.scrollHeight;
+
+  input.value = '';
+  sendBtn.disabled = true;
+
+  const opts = {
+    prompt,
+    max_new_tokens: +document.getElementById('labMaxTok').value,
+    temperature: +document.getElementById('labTemp').value,
+    top_p: +document.getElementById('labTopP').value,
+    is_pretrain: document.getElementById('labIsPretrain').checked
+  };
+
+  if (LAB.backend === 'online') {
+    await labChatRealStream(opts, aiBubble.querySelector('.lab-msg-body'), meta);
+  } else {
+    await labChatSimulate(opts, aiBubble.querySelector('.lab-msg-body'), meta);
+  }
+
+  sendBtn.disabled = false;
+  win.scrollTop = win.scrollHeight;
+}
+
+async function labChatRealStream(opts, target, meta) {
+  target.innerHTML = '';
+  let buf = '';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts)
+    });
+    if (!r.ok || !r.body) {
+      target.textContent = `❌ 请求失败：${r.status}`;
+      return;
+    }
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const ln of lines) {
+        if (!ln.startsWith('data: ')) continue;
+        try {
+          const ev = JSON.parse(ln.slice(6));
+          if (ev.type === 'token') {
+            buf += ev.text;
+            target.textContent = buf;
+            meta.textContent = `生成中 · ${ev.n} tokens · ${ev.tps} tok/s`;
+          } else if (ev.type === 'done') {
+            meta.textContent = `✅ 完成 · ${ev.tokens} tokens · ${ev.elapsed}s`;
+          } else if (ev.type === 'error') {
+            target.textContent = '❌ ' + ev.msg;
+          }
+        } catch (e) { /* skip bad line */ }
+      }
+    }
+  } catch (e) {
+    target.textContent = '❌ 流式错误：' + e.message;
+  }
+  target.removeAttribute('data-streaming');
+}
+
+/* ----- 离线降级模拟器：基于关键词的伪推理 ----- */
+const SIM_RESPONSES = {
+  '你好': '你好！我是 MiniMind，一个仅 26M 参数的小型语言模型。有什么可以帮你的吗？',
+  '你是': '我是 MiniMind，一个开源的小语言模型，参数量只有 26M（hidden_size=512、8 层）。',
+  '介绍': '我是 MiniMind，一个 26M 参数的轻量级语言模型，由 jingyaogong 开发。我可以聊天、写一些简单代码、回答常识问题。',
+  '天空': '天空之所以呈现蓝色，是因为大气中的气体分子对阳光中波长较短的蓝光散射效率更高（瑞利散射）。所以我们抬头看天，看到的主要是被散射的蓝光。',
+  '机器学习': '机器学习是一种让计算机从数据中学习规律的方法，不需要人去显式编程。常见的范式包括监督学习、无监督学习和强化学习。',
+  'python': '```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```',
+  '斐波那契': '```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```',
+  '猫': '猫的优点：独立、安静、不需要遛弯、自己上厕所。缺点：可能不太热情。狗的优点：忠诚、活泼、互动性强。缺点：需要每天遛、训练投入大。',
+  '光合作用': '光合作用是植物利用阳光、二氧化碳和水合成葡萄糖并释放氧气的过程。简化方程：6CO₂ + 6H₂O + 阳光 → C₆H₁₂O₆ + 6O₂。',
+};
+
+async function labChatSimulate(opts, target, meta) {
+  // 找匹配关键词
+  const prompt = opts.prompt.toLowerCase();
+  let response = null;
+  for (const [k, v] of Object.entries(SIM_RESPONSES)) {
+    if (prompt.includes(k.toLowerCase())) { response = v; break; }
+  }
+  if (!response) {
+    response = `（离线模拟模式）我对"${opts.prompt}"还没有预设回答。启动后端 server.py 后可以让真实模型回答这个问题。\n\n💡 启动方式：conda activate learn-llm && cd learning && python server.py`;
+  }
+  target.innerHTML = '';
+  meta.textContent = '🟡 离线模拟流式输出...';
+
+  // 伪流式
+  const chars = [...response];
+  let i = 0;
+  const t0 = performance.now();
+  await new Promise(resolve => {
+    const tick = () => {
+      // 一次推进 1~3 字符
+      const step = 1 + Math.floor(Math.random() * 3);
+      i = Math.min(i + step, chars.length);
+      target.textContent = chars.slice(0, i).join('');
+      const elapsed = (performance.now() - t0) / 1000;
+      meta.textContent = `🟡 模拟生成中 · ${i} 字符 · ${(i / Math.max(elapsed, 0.001)).toFixed(0)} 字/s`;
+      if (i < chars.length) setTimeout(tick, 30 + Math.random() * 50);
+      else {
+        meta.textContent = `🟡 模拟完成 · ${chars.length} 字符 · ${elapsed.toFixed(1)}s（启动 server.py 可看真实模型）`;
+        resolve();
+      }
+    };
+    tick();
+  });
+  target.removeAttribute('data-streaming');
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+/* ----- 训练 ----- */
+async function labTrainStart() {
+  const out = document.getElementById('labTrainOut');
+  const cmdEl = document.getElementById('labTrainCmd');
+  const stage = document.getElementById('labTrainStage').value;
+  const args = document.getElementById('labTrainArgs').value;
+
+  if (LAB.backend !== 'online') {
+    out.innerHTML = '<span style="color:var(--hl)">🟡 离线模式无法启动真实训练。请先启动后端：</span>\n' +
+      '<code>conda activate learn-llm && cd learning && python server.py</code>';
+    return;
+  }
+
+  out.innerHTML = '⏳ 正在启动训练子进程...\n';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/train/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage, args })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      out.innerHTML += `❌ 启动失败：${j.error}\n`;
+      return;
+    }
+    cmdEl.innerHTML = `<strong>$</strong> <code>${j.cmd}</code> <span style="color:var(--text-dim)">(pid=${j.pid}, cwd=${j.cwd})</span>`;
+    out.innerHTML = '';
+
+    if (LAB.trainEvtSource) LAB.trainEvtSource.close();
+    LAB.trainEvtSource = new EventSource(LAB.apiBase + '/api/train/stream');
+    LAB.trainEvtSource.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        if (ev.type === 'log') {
+          appendTrainLine(out, ev.text);
+        } else if (ev.type === 'start') {
+          appendTrainLine(out, `[BACKEND] streaming logs from ${ev.cmd}\n`, 'tl-info');
+        } else if (ev.type === 'done') {
+          appendTrainLine(out, `\n[BACKEND] 训练进程退出，returncode=${ev.returncode}\n`, ev.returncode === 0 ? 'tl-done' : 'tl-debug');
+          LAB.trainEvtSource.close();
+        } else if (ev.type === 'error') {
+          appendTrainLine(out, '[ERROR] ' + ev.msg + '\n', 'tl-debug');
+        }
+      } catch (err) { /* skip */ }
+    };
+    LAB.trainEvtSource.onerror = () => {
+      appendTrainLine(out, '\n[BACKEND] 连接关闭\n', 'tl-debug');
+      LAB.trainEvtSource && LAB.trainEvtSource.close();
+    };
+  } catch (e) {
+    out.innerHTML += '❌ 错误：' + e.message;
+  }
+}
+
+function appendTrainLine(out, text, klass = '') {
+  const span = document.createElement('span');
+  if (klass) span.className = klass;
+  span.textContent = text;
+  out.appendChild(span);
+  // 自动滚到底
+  out.scrollTop = out.scrollHeight;
+  // 限制长度避免 DOM 爆炸
+  while (out.childNodes.length > 800) out.removeChild(out.firstChild);
+}
+
+async function labTrainStop() {
+  if (LAB.backend !== 'online') return;
+  try {
+    const r = await fetch(LAB.apiBase + '/api/train/stop', { method: 'POST' });
+    const j = await r.json();
+    const out = document.getElementById('labTrainOut');
+    appendTrainLine(out, '\n[BACKEND] 已请求停止训练\n', 'tl-info');
+  } catch (e) {
+    console.error(e);
+  }
+  if (LAB.trainEvtSource) LAB.trainEvtSource.close();
+}
+
+async function labTokenize() {
+  const out = document.getElementById('labTokOut');
+  const text = document.getElementById('labTokInput').value;
+  if (LAB.backend !== 'online') {
+    out.innerHTML = `<em style="color:var(--hl)">🟡 离线模式：请用 Section 14.2 的模拟版（实际 minimind tokenizer 需要后端调用）。</em>`;
+    return;
+  }
+  out.innerHTML = '⏳ ...';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/tokenize', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      out.innerHTML = '❌ ' + j.error;
+      return;
+    }
+    const colors = ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b', '#a855f7', '#10b981'];
+    out.innerHTML = `
+      <div style="margin-bottom:8px"><strong>真实 minimind tokenizer 输出</strong>：${j.count} 个 token</div>
+      <div class="lab-tok-tokens">
+        ${j.tokens.map((t, i) => {
+          const c = colors[i % colors.length];
+          return `<span class="lab-tok-pill" style="border-color:${c};color:${c}" title="id=${j.ids[i]}">${escapeHtml(t)} <small>${j.ids[i]}</small></span>`;
+        }).join('')}
+      </div>`;
+  } catch (e) {
+    out.innerHTML = '❌ ' + e.message;
+  }
+}
+

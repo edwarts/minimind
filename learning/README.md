@@ -10,21 +10,37 @@
 
 ## 🚀 如何打开
 
-### 方式 1：直接双击（最简单）
+### 方式 1：仅看教程（最简单）
 
-直接双击 `index.html`，浏览器会打开它。所有功能都在前端运行，不需要后端。
+直接双击 `index.html` 即可。基础教程内容、所有可视化演示都不需要后端。
 
-### 方式 2：本地静态服务（推荐，避免 CDN 限制）
+### 方式 2：教程 + 实时实验台（推荐，能真跑模型）⭐
+
+这种方式会启动一个 Flask 后端，让 H5 页面可以**真实加载 minimind 模型并对话、并启动训练任务**：
 
 ```bash
-# 在 learning/ 目录下执行
-python -m http.server 8000
-# 然后浏览器访问 http://localhost:8000
+conda activate learn-llm
+pip install flask flask-cors    # 第一次需要装这两个
+cd learning
+python server.py
+# 看到 "监听地址 : http://localhost:8765" 即成功
 ```
 
-### 方式 3：在 VS Code 用 Live Server
+然后浏览器访问 <http://localhost:8765/>。Section 14.5（实时实验台）会自动检测到后端并显示"🟢 在线"。
 
-打开 `index.html`，右下角点 "Go Live"。
+**实验台支持：**
+- ✅ 加载任意 `out/*.pth` 权重到 GPU（可叠加 LoRA）
+- ✅ **实时流式对话**（直接调用模型 generate，逐 token 推送）
+- ✅ **一键启动训练**（pretrain/sft/lora/dpo/grpo/...），实时显示 stdout
+- ✅ **真实 tokenizer 调用**（看到真实的 token id 和子词切分）
+- ✅ GPU 显存监控
+
+### 方式 3：仅静态服务
+
+```bash
+cd learning && python -m http.server 8000
+# http://localhost:8000
+```
 
 ## 📚 教程章节
 
@@ -104,9 +120,15 @@ pip install -r ../requirements.txt
 learning/
 ├─ index.html      主教程页面（包含所有内容和章节）
 ├─ style.css       样式表（深/浅色主题）
-├─ script.js       交互逻辑（KaTeX/highlight.js/演示动画）
+├─ script.js       交互逻辑（KaTeX/highlight.js/演示动画/实验台前端）
+├─ server.py       ⭐ 实时实验台 Flask 后端（chat/train/status API）
 └─ README.md       本说明
 ```
+
+## 🛡️ 安全提示
+
+`server.py` 默认监听 `0.0.0.0:8765` —— **不要把它暴露到公网**。它能加载模型、启动训练子进程、占满你的 GPU。
+本机使用没问题；如果担心局域网其他人访问，把 `server.py` 末尾的 `host="0.0.0.0"` 改成 `"127.0.0.1"`。
 
 ## 💡 学习建议
 

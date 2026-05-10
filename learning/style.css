@@ -1346,6 +1346,295 @@ kbd {
   color: var(--text-dim);
 }
 
+/* ===== 实时实验台 (Lab) ===== */
+.lab-pill {
+  display: inline-block;
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, .15);
+  color: var(--hl);
+  margin-left: 12px;
+  font-weight: 600;
+}
+.lab-pill.online {
+  background: rgba(16, 185, 129, .18);
+  color: var(--good);
+}
+.lab-pill.offline {
+  background: rgba(245, 158, 11, .15);
+  color: var(--hl);
+}
+.lab-status-dot {
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.lab-status-dot.on {
+  background: var(--good);
+  box-shadow: 0 0 8px var(--good);
+}
+
+.lab-status-card,
+.lab-load-card,
+.lab-chat-card,
+.lab-train-card,
+.lab-tok-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin: 12px 0;
+}
+.lab-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 13.5px;
+  border-bottom: 1px dashed var(--border);
+}
+.lab-status-row:last-child { border-bottom: none; }
+.lab-status-row span { color: var(--text-dim); }
+.lab-status-row strong { color: var(--text); font-weight: 600; }
+.lab-status-row code {
+  display: inline-block;
+  margin: 2px;
+  font-size: 11px;
+}
+
+.lab-form {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.lab-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.lab-form select, .lab-form input[type="text"], .lab-form input[type="number"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.lab-form input[type="checkbox"] {
+  margin-right: 4px;
+}
+.primary-btn {
+  background: linear-gradient(135deg, var(--grad-1), var(--grad-2));
+  color: white;
+  border: none;
+  padding: 8px 18px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  transition: transform .1s, box-shadow .15s;
+}
+.primary-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(99,102,241,.3); }
+.primary-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.lab-load-status {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--bg);
+  border-radius: 6px;
+  font-size: 13px;
+  min-height: 20px;
+}
+
+/* Chat */
+.lab-chat-controls {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 10px;
+}
+.lab-chat-controls input[type="range"] { width: 110px; }
+.lab-chat-controls input[type="number"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+.lab-chat-presets {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+.lab-preset {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  margin: 2px 4px 2px 0;
+  cursor: pointer;
+}
+.lab-preset:hover { border-color: var(--accent); color: var(--accent); }
+
+.lab-chat-window {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  min-height: 220px;
+  max-height: 480px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+}
+.lab-chat-empty {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 40px 0;
+}
+.lab-msg {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.lab-msg.assistant { }
+.lab-msg.user { flex-direction: row-reverse; }
+.lab-msg-avatar {
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  background: var(--bg-card);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.lab-msg-body {
+  max-width: 75%;
+  background: var(--bg-card);
+  padding: 8px 14px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  border: 1px solid var(--border);
+}
+.lab-msg.user .lab-msg-body {
+  background: linear-gradient(135deg, rgba(99,102,241,.2), rgba(99,102,241,.05));
+  border-color: var(--grad-1);
+}
+.lab-msg.assistant .lab-msg-body {
+  background: var(--bg-card);
+}
+.lab-msg-body[data-streaming] {
+  position: relative;
+}
+.lab-msg-body[data-streaming]::after {
+  content: '▍';
+  margin-left: 2px;
+  animation: blink 1s infinite;
+  color: var(--accent);
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+.lab-chat-input {
+  margin-top: 10px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+.lab-chat-input textarea {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  resize: vertical;
+}
+.lab-chat-actions {
+  display: flex;
+  gap: 8px;
+}
+.lab-chat-meta {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  min-height: 16px;
+}
+
+/* Train */
+.lab-train-cmd {
+  background: var(--bg);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  word-break: break-all;
+}
+.lab-train-cmd:empty { display: none; }
+.lab-train-out {
+  background: #000;
+  color: #d0e1ff;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  height: 360px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  border: 1px solid #333;
+}
+
+/* Tokenizer */
+.lab-tok-input {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.lab-tok-input input {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+.lab-tok-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.lab-tok-pill {
+  padding: 4px 8px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+}
+.lab-tok-pill small {
+  color: var(--text-dim);
+  margin-left: 4px;
+  font-size: 10px;
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

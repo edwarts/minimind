@@ -1,0 +1,391 @@
+"""
+MiniMind 学习教程 — 实时实验台后端
+=================================
+
+提供 H5 教程页面调用的 HTTP API：
+  GET  /api/status           查询模型/GPU 状态、可用权重列表
+  POST /api/load             加载指定权重
+  POST /api/chat             SSE 流式对话
+  POST /api/train/start      启动训练子进程
+  GET  /api/train/stream     SSE 推送训练日志
+  POST /api/train/stop       停止训练
+  POST /api/tokenize         真实 tokenizer 演示
+  GET  /api/health           健康检查（前端检测后端是否在线）
+
+启动：
+    conda activate learn-llm
+    cd learning
+    python server.py
+    # 默认 http://localhost:8765
+
+依赖：torch, transformers, flask, flask-cors（前两个已在 requirements.txt）
+缺 flask 的话： pip install flask flask-cors
+"""
+
+import os
+import sys
+import json
+import time
+import queue
+import signal
+import threading
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent  # 项目根目录
+sys.path.insert(0, str(ROOT))
+
+try:
+    from flask import Flask, request, jsonify, Response, stream_with_context
+    from flask_cors import CORS
+except ImportError:
+    print("[ERROR] 请先 `pip install flask flask-cors` 再启动后端。")
+    sys.exit(1)
+
+import torch
+
+# ---------- 全局状态 ----------
+APP_STATE = {
+    "model": None,
+    "tokenizer": None,
+    "model_meta": None,            # dict: weight, hidden_size, num_layers, params, device
+    "device": "cuda" if torch.cuda.is_available() else "cpu",
+    "train_proc": None,
+    "train_log_queue": None,
+    "train_lock": threading.Lock(),
+}
+
+# ---------- Flask App ----------
+app = Flask(__name__, static_folder=str(Path(__file__).parent), static_url_path="")
+CORS(app)
+
+
+# =============================================================================
+#  Status / Health
+# =============================================================================
+@app.route("/api/health")
+def health():
+    return jsonify({"ok": True, "version": "1.0"})
+
+
+@app.route("/api/status")
+def status():
+    out_dir = ROOT / "out"
+    weights = []
+    if out_dir.exists():
+        for p in sorted(out_dir.glob("*.pth")):
+            size_mb = p.stat().st_size / 1024 / 1024
+            weights.append({
+                "name": p.stem,
+                "size_mb": round(size_mb, 2),
+                "path": str(p.relative_to(ROOT))
+            })
+
+    gpu_info = None
+    if torch.cuda.is_available():
+        gpu_info = {
+            "name": torch.cuda.get_device_name(0),
+            "mem_total_gb": round(torch.cuda.get_device_properties(0).total_memory / 1024 ** 3, 2),
+            "mem_alloc_gb": round(torch.cuda.memory_allocated(0) / 1024 ** 3, 2),
+        }
+
+    return jsonify({
+        "device": APP_STATE["device"],
+        "torch_version": torch.__version__,
+        "cuda_available": torch.cuda.is_available(),
+        "gpu": gpu_info,
+        "weights": weights,
+        "loaded_model": APP_STATE["model_meta"],
+        "training": APP_STATE["train_proc"] is not None and APP_STATE["train_proc"].poll() is None,
+    })
+
+
+# =============================================================================
+#  Model loading
+# =============================================================================
+@app.route("/api/load", methods=["POST"])
+def load_model():
+    """加载一个权重到内存。会替换掉之前加载的模型。"""
+    body = request.get_json(force=True)
+    weight = body.get("weight", "full_sft")
+    hidden_size = int(body.get("hidden_size", 512))
+    num_hidden_layers = int(body.get("num_hidden_layers", 8))
+    use_moe = bool(body.get("use_moe", False))
+    lora_weight = body.get("lora_weight", None)
+
+    try:
+        from transformers import AutoTokenizer
+        from model.model_minimind import MiniMindConfig, MiniMindForCausalLM
+        from model.model_lora import apply_lora, load_lora
+
+        cfg = MiniMindConfig(
+            hidden_size=hidden_size,
+            num_hidden_layers=num_hidden_layers,
+            use_moe=use_moe
+        )
+        model = MiniMindForCausalLM(cfg)
+
+        moe_suffix = "_moe" if use_moe else ""
+        ckp = ROOT / "out" / f"{weight}_{hidden_size}{moe_suffix}.pth"
+        if not ckp.exists():
+            return jsonify({"ok": False, "error": f"权重文件不存在：{ckp}"}), 404
+
+        state = torch.load(str(ckp), map_location=APP_STATE["device"])
+        model.load_state_dict(state, strict=True)
+
+        if lora_weight and lora_weight != "None":
+            apply_lora(model)
+            lora_path = ROOT / "out" / "lora" / f"{lora_weight}_{hidden_size}.pth"
+            if lora_path.exists():
+                load_lora(model, str(lora_path))
+
+        model = model.eval().to(APP_STATE["device"])
+        tokenizer = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+
+        params_m = sum(p.numel() for p in model.parameters()) / 1e6
+        APP_STATE["model"] = model
+        APP_STATE["tokenizer"] = tokenizer
+        APP_STATE["model_meta"] = {
+            "weight": weight,
+            "hidden_size": hidden_size,
+            "num_layers": num_hidden_layers,
+            "use_moe": use_moe,
+            "lora": lora_weight if lora_weight and lora_weight != "None" else None,
+            "params_m": round(params_m, 2),
+            "device": APP_STATE["device"],
+        }
+        return jsonify({"ok": True, "meta": APP_STATE["model_meta"]})
+    except Exception as e:
+        import traceback
+        return jsonify({"ok": False, "error": str(e), "trace": traceback.format_exc()}), 500
+
+
+# =============================================================================
+#  Chat / Inference (SSE streaming)
+# =============================================================================
+def _stream_tokens(prompt: str, max_new_tokens: int, temperature: float, top_p: float, is_pretrain: bool):
+    """生成器：逐 token yield SSE 数据"""
+    model = APP_STATE["model"]
+    tokenizer = APP_STATE["tokenizer"]
+    device = APP_STATE["device"]
+
+    if model is None:
+        yield f"data: {json.dumps({'type':'error','msg':'未加载模型，请先调用 /api/load'})}\n\n"
+        return
+
+    # 构造输入
+    if is_pretrain:
+        text = tokenizer.bos_token + prompt
+    else:
+        text = tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            tokenize=False, add_generation_prompt=True
+        )
+    inputs = tokenizer(text, return_tensors="pt", truncation=True).to(device)
+    input_len = inputs["input_ids"].shape[1]
+
+    yield f"data: {json.dumps({'type':'start','prompt_tokens': input_len})}\n\n"
+
+    # 我们手动循环采样，方便流式 yield
+    generated = inputs["input_ids"]
+    past_kv = None
+    t0 = time.time()
+    n_generated = 0
+
+    with torch.no_grad():
+        for step in range(max_new_tokens):
+            if past_kv is None:
+                out = model(input_ids=generated, use_cache=True)
+            else:
+                out = model(input_ids=generated[:, -1:], past_key_values=past_kv, use_cache=True)
+            past_kv = out.past_key_values
+            logits = out.logits[:, -1, :] / max(temperature, 1e-5)
+
+            # top-p 采样
+            sorted_logits, sorted_idx = torch.sort(logits, descending=True)
+            cumulative = torch.softmax(sorted_logits, dim=-1).cumsum(-1)
+            mask = cumulative > top_p
+            mask[..., 1:] = mask[..., :-1].clone()
+            mask[..., 0] = False
+            sorted_logits[mask] = -float("inf")
+            logits_filtered = torch.zeros_like(logits).scatter_(1, sorted_idx, sorted_logits)
+            probs = torch.softmax(logits_filtered, dim=-1)
+            next_tok = torch.multinomial(probs, num_samples=1)
+
+            generated = torch.cat([generated, next_tok], dim=1)
+            n_generated += 1
+
+            tok_text = tokenizer.decode(next_tok[0], skip_special_tokens=True)
+            elapsed = time.time() - t0
+            tps = n_generated / max(elapsed, 1e-3)
+            yield f"data: {json.dumps({'type':'token','text':tok_text,'tps':round(tps,1),'n':n_generated})}\n\n"
+
+            if next_tok.item() == tokenizer.eos_token_id:
+                break
+
+    yield f"data: {json.dumps({'type':'done','tokens':n_generated,'elapsed':round(time.time()-t0,2)})}\n\n"
+
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    body = request.get_json(force=True)
+    prompt = body.get("prompt", "").strip()
+    max_new_tokens = int(body.get("max_new_tokens", 256))
+    temperature = float(body.get("temperature", 0.85))
+    top_p = float(body.get("top_p", 0.85))
+    is_pretrain = bool(body.get("is_pretrain", False))
+
+    return Response(
+        stream_with_context(_stream_tokens(prompt, max_new_tokens, temperature, top_p, is_pretrain)),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
+
+
+# =============================================================================
+#  Tokenizer
+# =============================================================================
+@app.route("/api/tokenize", methods=["POST"])
+def tokenize():
+    """真实 tokenizer 调用，让 H5 演示更准确。"""
+    body = request.get_json(force=True)
+    text = body.get("text", "")
+    try:
+        if APP_STATE["tokenizer"] is None:
+            from transformers import AutoTokenizer
+            APP_STATE["tokenizer"] = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+        tokenizer = APP_STATE["tokenizer"]
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        tokens = [tokenizer.decode([i], skip_special_tokens=False) for i in ids]
+        return jsonify({"ok": True, "tokens": tokens, "ids": ids, "count": len(ids)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# =============================================================================
+#  Training
+# =============================================================================
+TRAIN_SCRIPTS = {
+    "pretrain": "train_pretrain.py",
+    "sft": "train_full_sft.py",
+    "lora": "train_lora.py",
+    "dpo": "train_dpo.py",
+    "distillation": "train_distillation.py",
+    "reason": "train_distill_reason.py",
+    "ppo": "train_ppo.py",
+    "grpo": "train_grpo.py",
+    "spo": "train_spo.py",
+}
+
+
+def _enqueue_output(stream, q):
+    for line in iter(stream.readline, b""):
+        try:
+            q.put(line.decode("utf-8", errors="replace"))
+        except Exception:
+            q.put(str(line))
+    stream.close()
+
+
+@app.route("/api/train/start", methods=["POST"])
+def train_start():
+    with APP_STATE["train_lock"]:
+        if APP_STATE["train_proc"] is not None and APP_STATE["train_proc"].poll() is None:
+            return jsonify({"ok": False, "error": "已有训练任务在运行，请先 stop"}), 400
+
+        body = request.get_json(force=True)
+        stage = body.get("stage", "sft")
+        extra_args = body.get("args", "")  # 形如 "--batch_size 16 --epochs 1"
+        if stage not in TRAIN_SCRIPTS:
+            return jsonify({"ok": False, "error": f"未知 stage: {stage}"}), 400
+
+        script = TRAIN_SCRIPTS[stage]
+        cmd = [sys.executable, "-u", script]
+        if extra_args:
+            cmd.extend(extra_args.split())
+        cwd = ROOT / "trainer"
+
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                bufsize=1
+            )
+            q = queue.Queue()
+            t = threading.Thread(target=_enqueue_output, args=(proc.stdout, q), daemon=True)
+            t.start()
+            APP_STATE["train_proc"] = proc
+            APP_STATE["train_log_queue"] = q
+            APP_STATE["train_cmd"] = " ".join(cmd)
+            return jsonify({
+                "ok": True, "pid": proc.pid, "cmd": " ".join(cmd), "cwd": str(cwd)
+            })
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/train/stream")
+def train_stream():
+    """SSE 流式推送训练 stdout"""
+    def gen():
+        proc = APP_STATE["train_proc"]
+        q = APP_STATE["train_log_queue"]
+        if proc is None or q is None:
+            yield f"data: {json.dumps({'type':'error','msg':'没有训练任务'})}\n\n"
+            return
+        yield f"data: {json.dumps({'type':'start','cmd':APP_STATE.get('train_cmd','')})}\n\n"
+        while True:
+            try:
+                line = q.get(timeout=0.5)
+                yield f"data: {json.dumps({'type':'log','text':line})}\n\n"
+            except queue.Empty:
+                if proc.poll() is not None and q.empty():
+                    rc = proc.returncode
+                    yield f"data: {json.dumps({'type':'done','returncode':rc})}\n\n"
+                    return
+                # heartbeat 防止前端连接超时
+                yield f": ping\n\n"
+
+    return Response(stream_with_context(gen()), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/train/stop", methods=["POST"])
+def train_stop():
+    with APP_STATE["train_lock"]:
+        proc = APP_STATE["train_proc"]
+        if proc is None or proc.poll() is not None:
+            return jsonify({"ok": True, "msg": "没有运行中的训练"})
+        try:
+            if os.name == "nt":
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return jsonify({"ok": True})
+
+
+# =============================================================================
+#  Static index page (方便直接访问)
+# =============================================================================
+@app.route("/")
+def root():
+    return app.send_static_file("index.html")
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print(" MiniMind 学习教程 — 实时实验台后端")
+    print("=" * 60)
+    print(f" 项目根目录    : {ROOT}")
+    print(f" 设备          : {APP_STATE['device']}")
+    if torch.cuda.is_available():
+        print(f" GPU           : {torch.cuda.get_device_name(0)}")
+    print(f" 监听地址      : http://localhost:8765")
+    print(f" 教程页面      : http://localhost:8765/index.html")
+    print("=" * 60)
+    app.run(host="0.0.0.0", port=8765, debug=False, threaded=True)

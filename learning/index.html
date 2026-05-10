@@ -24,6 +24,7 @@
     <a href="#pipeline" class="nav-link">训练</a>
     <a href="#moe" class="nav-link">MoE</a>
     <a href="#playground" class="nav-link">实验</a>
+    <a href="#lab" class="nav-link">🧪 实验台</a>
     <a href="#commands" class="nav-link">命令</a>
     <a href="#glossary" class="nav-link">术语</a>
   </nav>
@@ -68,6 +69,7 @@
       </li>
       <li><a href="#moe">🧪 13. MoE 专家混合</a></li>
       <li><a href="#playground">🎮 14. 互动实验室</a></li>
+      <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#glossary">📘 16. 术语表</a></li>
     </ul>
@@ -1239,6 +1241,113 @@ python train_full_sft.py --use_moe 1 --from_weight pretrain
           <svg class="loss-svg" id="lossDPO" viewBox="0 0 300 150"></svg>
           <div class="loss-meta">起始 ~0.69 (=ln 2) → 缓慢降至 ~0.4，单 3090 约 <strong>6 小时</strong></div>
         </div>
+      </div>
+    </section>
+
+    <!-- ============== Section 14.5: 实时实验台（连接 Flask 后端） ============== -->
+    <section id="lab" class="section">
+      <h2><span class="num">14.5</span> 🧪 实时实验台 <span class="lab-pill" id="labPill">检测中...</span></h2>
+      <p>26M 模型够小，<strong>完全可以在本地直接跑起来</strong>。本章节通过一个 Flask 后端把页面连到你的 conda 环境，实现真实的对话推理和训练。</p>
+
+      <div class="callout note">
+        <strong>启动后端（一次即可）：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code class="language-bash">conda activate learn-llm
+pip install flask flask-cors    # 第一次需要
+cd learning
+python server.py
+# 看到 "监听地址 : http://localhost:8765" 即成功</code></pre>
+        启动后再刷新本页面，下方实验台会自动连接。<strong>不启动后端也能用</strong> — 会自动降级到"模拟模式"，依然可以体验流程。
+      </div>
+
+      <h3>14.5.1 系统状态</h3>
+      <div class="lab-status-card" id="labStatusCard">
+        <div class="lab-status-row"><span>后端状态</span><strong id="labBackend">检测中...</strong></div>
+        <div class="lab-status-row"><span>设备</span><strong id="labDevice">—</strong></div>
+        <div class="lab-status-row"><span>显卡</span><strong id="labGPU">—</strong></div>
+        <div class="lab-status-row"><span>已加载模型</span><strong id="labLoaded">无</strong></div>
+        <div class="lab-status-row"><span>可用权重</span><strong id="labWeights">—</strong></div>
+      </div>
+
+      <h3>14.5.2 加载模型</h3>
+      <div class="lab-load-card">
+        <div class="lab-form">
+          <label>权重 <select id="labWeight"><option value="full_sft">full_sft（推荐）</option><option value="pretrain">pretrain（基座）</option><option value="dpo">dpo</option><option value="reason">reason（R1）</option></select></label>
+          <label>hidden_size <select id="labHidden"><option value="512">512 (Small-26M)</option><option value="640">640 (MoE-145M)</option><option value="768">768 (Base-104M)</option></select></label>
+          <label>层数 <select id="labLayers"><option value="8">8</option><option value="16">16</option></select></label>
+          <label><input type="checkbox" id="labMoE"> MoE</label>
+          <label>LoRA <select id="labLora"><option value="None">无</option><option value="lora_medical">lora_medical</option><option value="lora_identity">lora_identity</option></select></label>
+          <button id="labLoadBtn" class="primary-btn">📥 加载到 GPU</button>
+        </div>
+        <div class="lab-load-status" id="labLoadStatus"></div>
+      </div>
+
+      <h3>14.5.3 实时对话</h3>
+      <div class="lab-chat-card">
+        <div class="lab-chat-controls">
+          <label>温度 <input type="range" id="labTemp" min="0.1" max="1.5" step="0.05" value="0.85"><span id="labTempVal">0.85</span></label>
+          <label>top-p <input type="range" id="labTopP" min="0.1" max="1" step="0.05" value="0.85"><span id="labTopPVal">0.85</span></label>
+          <label>max_new_tokens <input type="number" id="labMaxTok" value="256" min="16" max="2048" style="width:80px"></label>
+          <label><input type="checkbox" id="labIsPretrain"> 预训练模式（接龙）</label>
+        </div>
+        <div class="lab-chat-presets">
+          快捷输入：
+          <button class="lab-preset" data-text="你好，请简单介绍一下你自己。">自我介绍</button>
+          <button class="lab-preset" data-text="为什么天空是蓝色的？">天空</button>
+          <button class="lab-preset" data-text="请用Python写一个计算斐波那契数列的函数">斐波那契</button>
+          <button class="lab-preset" data-text="解释什么是机器学习">机器学习</button>
+          <button class="lab-preset" data-text="比较一下猫和狗作为宠物的优缺点">猫狗对比</button>
+        </div>
+        <div class="lab-chat-window" id="labChatWindow">
+          <div class="lab-chat-empty">👋 加载模型后即可开始对话。</div>
+        </div>
+        <div class="lab-chat-input">
+          <textarea id="labChatInput" rows="2" placeholder="输入想问的问题，按 Enter 发送，Shift+Enter 换行"></textarea>
+          <div class="lab-chat-actions">
+            <button id="labClearBtn">🗑️ 清空</button>
+            <button id="labSendBtn" class="primary-btn">▶️ 发送</button>
+          </div>
+        </div>
+        <div class="lab-chat-meta" id="labChatMeta"></div>
+      </div>
+
+      <h3>14.5.4 一键启动训练</h3>
+      <div class="lab-train-card">
+        <div class="lab-form">
+          <label>训练阶段 <select id="labTrainStage">
+            <option value="pretrain">① Pretrain</option>
+            <option value="sft">② SFT</option>
+            <option value="lora">③ LoRA</option>
+            <option value="distillation">④ 知识蒸馏</option>
+            <option value="dpo">⑤ DPO</option>
+            <option value="reason">⑥ R1 推理蒸馏</option>
+            <option value="grpo">⑦ GRPO</option>
+            <option value="ppo">⑦ PPO</option>
+            <option value="spo">⑦ SPO</option>
+          </select></label>
+          <label>额外参数 <input type="text" id="labTrainArgs" value="--epochs 1 --batch_size 32" style="width:280px"></label>
+          <button id="labTrainStart" class="primary-btn">▶ 启动训练</button>
+          <button id="labTrainStop">⏹ 停止</button>
+        </div>
+        <div class="lab-train-cmd" id="labTrainCmd"></div>
+        <div class="lab-train-out" id="labTrainOut">
+          <em style="color:var(--text-dim)">点击"启动训练"后，trainer/ 下的 Python 子进程实时 stdout 会出现在这里。</em>
+        </div>
+      </div>
+
+      <h3>14.5.5 真实 Tokenizer 调用</h3>
+      <p>把任意文本送进 minimind 真实分词器（不是 Section 14.2 的模拟），返回真实 token 序列：</p>
+      <div class="lab-tok-card">
+        <div class="lab-tok-input">
+          <input type="text" id="labTokInput" value="MiniMind 是一个有趣的开源项目！" placeholder="输入文本">
+          <button id="labTokBtn">🔤 调用 tokenizer</button>
+        </div>
+        <div class="lab-tok-out" id="labTokOut"></div>
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ 安全提示：</strong>实验台默认监听 <code>0.0.0.0:8765</code>，会让局域网其他人也能访问后端 API。
+        本机使用是没问题的，但 <strong>不要把这个后端暴露到公网</strong> — 它能直接启动训练进程、占满 GPU。
+        如果只想本机用，把 <code>server.py</code> 末尾的 <code>host="0.0.0.0"</code> 改成 <code>"127.0.0.1"</code>。
       </div>
     </section>
 
