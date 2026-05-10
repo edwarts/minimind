@@ -19,6 +19,7 @@
   <nav class="topnav">
     <a href="#overview" class="nav-link active">概览</a>
     <a href="#setup" class="nav-link">环境</a>
+    <a href="#walkthrough" class="nav-link">实战</a>
     <a href="#architecture" class="nav-link">架构</a>
     <a href="#pipeline" class="nav-link">训练</a>
     <a href="#moe" class="nav-link">MoE</a>
@@ -40,6 +41,7 @@
     <ul class="toc" id="toc">
       <li><a href="#overview">📖 1. 项目概览</a></li>
       <li><a href="#setup">⚙️ 2. 快速开始</a></li>
+      <li><a href="#walkthrough">✨ 2.5 最小可复现路线</a></li>
       <li><a href="#architecture">🏗️ 3. 模型架构</a>
         <ul>
           <li><a href="#arch-overview">3.1 整体结构</a></li>
@@ -172,6 +174,164 @@ pip install -r requirements.txt
 
       <div class="callout note">
         <strong>📌 路径约定：</strong> 所有训练脚本默认 <em>从 <code>trainer/</code> 目录下执行</em>，因此数据集路径会写成 <code>../dataset/xxx.jsonl</code>。
+      </div>
+
+      <h3>2.4 硬件需求与训练时间（README 真实数据）</h3>
+      <p>下表来自 <a href="../README.md" target="_blank">官方 README</a>，<strong>都是单卡 RTX 3090 实测</strong>。3 块钱指云租用价格（约 ¥1.3/h）。</p>
+      <table class="data-table perf-table">
+        <thead>
+          <tr>
+            <th>模型</th><th>参数量</th><th>Pretrain</th><th>SFT</th><th>DPO</th><th>蒸馏</th><th>R1 推理</th><th>LoRA</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>MiniMind2-Small</strong><br><small>hidden=512, 8 层</small></td>
+            <td>26M</td>
+            <td>≈1.1h<br><small>≈¥1.43</small></td>
+            <td>≈1h</td>
+            <td>≈6h</td>
+            <td>≈4.6h</td>
+            <td>≈7.5h</td>
+            <td>≈1h</td>
+          </tr>
+          <tr>
+            <td><strong>MiniMind2</strong><br><small>hidden=768, 16 层</small></td>
+            <td>104M</td>
+            <td>≈3.9h<br><small>≈¥5.07</small></td>
+            <td>≈3.3h</td>
+            <td>≈20h</td>
+            <td>≈15h</td>
+            <td>≈25h</td>
+            <td>≈3h</td>
+          </tr>
+          <tr>
+            <td><strong>MiniMind2-MoE</strong><br><small>hidden=640, 8 层 × 5 专家</small></td>
+            <td>145M</td>
+            <td colspan="6" style="text-align:center;color:var(--text-dim)">参考 MiniMind2 的 1.2~1.5 倍时间</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <strong>💸 一句话总结：</strong>用一张 3090，~3 块钱（云端时长费）就能从 0 训出一个 26M 的能聊天的 GPT。是真的人人都能上手的 LLM 项目。
+      </div>
+
+      <h3>2.5 不同模型的 benchmark 表现（C-Eval / CMMLU 等）</h3>
+      <table class="data-table">
+        <thead><tr><th>模型</th><th>参数</th><th>C-Eval</th><th>CMMLU</th><th>A-CLUE</th><th>TMMLU+</th></tr></thead>
+        <tbody>
+          <tr><td>MiniMind2</td><td>104M</td><td>26.52</td><td>24.42</td><td>24.97</td><td>25.27</td></tr>
+          <tr><td>MiniMind2-Small</td><td>26M</td><td>26.37</td><td>24.97</td><td>25.39</td><td>24.63</td></tr>
+          <tr><td>MiniMind2-MoE</td><td>145M</td><td>26.6</td><td>25.01</td><td>24.83</td><td>25.01</td></tr>
+        </tbody>
+      </table>
+      <p class="cap">⚠️ 25 分左右是<strong>四选一随机猜</strong>的水平，加上模型参数量极小、训练数据有限，这个分数 "属于纯娱乐"（README 原话）。学习这个项目的目的是<em>理解 LLM 怎么训练</em>，而不是追求绝对分数。</p>
+    </section>
+
+    <!-- ============== 新增章节: 最小可复现路线 ============== -->
+    <section id="walkthrough" class="section">
+      <h2><span class="num">2.5</span> ✨ 最小可复现路线（30 行命令搞定）</h2>
+      <p>如果你想 <strong>立刻动手跑一遍完整流程</strong>，这是最短路径。前提条件：3090/4090 一张卡，<code>conda activate learn-llm</code> 已就绪。</p>
+
+      <div class="walkthrough">
+        <div class="walk-step">
+          <div class="walk-num">1</div>
+          <div class="walk-content">
+            <h4>下载最小数据集（~2.8 GB）</h4>
+            <pre><code class="language-bash"># 从 modelscope 下载这两个文件即可起步
+# 网址：https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files
+#   pretrain_hq.jsonl  (~1.6 GB)
+#   sft_mini_512.jsonl (~1.2 GB)
+# 放到 ./dataset/ 目录</code></pre>
+          </div>
+        </div>
+
+        <div class="walk-step">
+          <div class="walk-num">2</div>
+          <div class="walk-content">
+            <h4>训练 tokenizer（约 3 分钟）</h4>
+            <pre><code class="language-bash">cd scripts
+python train_tokenizer.py
+# 输出：../model/tokenizer.json + tokenizer_config.json</code></pre>
+            <p class="walk-note">💡 已经有 <code>tokenizer.json</code> 的话可跳过。</p>
+          </div>
+        </div>
+
+        <div class="walk-step">
+          <div class="walk-num">3</div>
+          <div class="walk-content">
+            <h4>预训练（约 1.1 小时）</h4>
+            <pre><code class="language-bash">cd ../trainer
+python train_pretrain.py --use_wandb
+# 输出：../out/pretrain_512.pth (~52 MB)</code></pre>
+            <p class="walk-note">💡 显存不够？把 <code>--batch_size 32</code> 调小，或加 <code>--accumulation_steps 16</code>。</p>
+          </div>
+        </div>
+
+        <div class="walk-step">
+          <div class="walk-num">4</div>
+          <div class="walk-content">
+            <h4>SFT 监督微调（约 1 小时）</h4>
+            <pre><code class="language-bash">python train_full_sft.py --from_weight pretrain --use_wandb
+# 输出：../out/full_sft_512.pth</code></pre>
+          </div>
+        </div>
+
+        <div class="walk-step">
+          <div class="walk-num">5</div>
+          <div class="walk-content">
+            <h4>试聊一下！</h4>
+            <pre><code class="language-bash">cd ..
+python eval_llm.py --weight full_sft
+
+# 你会看到：
+# 👶: 你好
+# 🤖️: 你好！我是一个智能对话助手，能帮你解答各种问题...
+
+# 或起 Web UI（需要先把 .pth 转成 HF 格式）：
+python scripts/convert_model.py --weight full_sft
+streamlit run scripts/web_demo.py</code></pre>
+          </div>
+        </div>
+
+        <div class="walk-step optional">
+          <div class="walk-num">+</div>
+          <div class="walk-content">
+            <h4>选做：DPO 偏好对齐（约 6 小时）</h4>
+            <pre><code class="language-bash">cd trainer
+# 下载 dpo.jsonl 到 ../dataset/
+python train_dpo.py --from_weight full_sft --use_wandb
+# 输出：../out/dpo_512.pth — 比 full_sft 更"礼貌、合规"的版本</code></pre>
+          </div>
+        </div>
+
+        <div class="walk-step optional">
+          <div class="walk-num">+</div>
+          <div class="walk-content">
+            <h4>选做：训练一个领域 LoRA（10 分钟）</h4>
+            <pre><code class="language-bash"># 先把 lora_medical.jsonl 放到 ../dataset/
+python train_lora.py \
+    --data_path ../dataset/lora_medical.jsonl \
+    --lora_name lora_medical \
+    --from_weight full_sft \
+    --epochs 50 --batch_size 32 --learning_rate 1e-4
+# 输出：../out/lora/lora_medical_512.pth (~1.5 MB)
+
+# 推理时挂上：
+cd .. && python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <strong>🔥 排坑提示：</strong>
+        <ul class="bullets">
+          <li><strong>OOM？</strong> 把 <code>batch_size</code> 减半，<code>accumulation_steps</code> 翻倍 — 等价但显存占用减半。</li>
+          <li><strong>loss 不收敛？</strong> 检查 <code>--from_weight</code> 是否对应已有的 .pth 文件名前缀。</li>
+          <li><strong>"weights only=False" 警告？</strong> 这是 PyTorch 2.6+ 的新行为，可以忽略。</li>
+          <li><strong>pad_token_id 报错？</strong> 确保 <code>./model/tokenizer.json</code> 是项目自带的版本，不要替换。</li>
+        </ul>
       </div>
     </section>
 
@@ -374,19 +534,21 @@ pip install -r requirements.txt
       <p>Byte-Pair Encoding 的核心思想是：从单个字节开始，反复合并出现频率最高的相邻 token 对，直到达到目标词表大小。</p>
 
       <div class="bpe-demo">
-        <h4>互动演示：观察 BPE 合并过程</h4>
+        <h4>互动演示：观察 BPE 一步步合并真实子词</h4>
+        <p class="hint-row">下面用一个有"重复模式"的小语料模拟 BPE 训练。多按几次<kbd>下一步合并</kbd>，你会发现它真的能学出 <code>the_</code>、<code>ing</code> 等英文常见子词。</p>
         <div class="bpe-input">
-          <input type="text" id="bpeInput" value="hello world hello hi" placeholder="输入一些英文">
+          <input type="text" id="bpeInput" value="the quick brown fox the lazy dog the cat is running the dog is sleeping" placeholder="输入英文文本">
           <button id="bpeStep">下一步合并</button>
           <button id="bpeReset">重置</button>
         </div>
         <div class="bpe-status">
           <span>步骤: <strong id="bpeStepNum">0</strong></span>
           <span>词表大小: <strong id="bpeVocab">0</strong></span>
-          <span>最频繁对: <strong id="bpePair">—</strong></span>
+          <span>本步合并: <strong id="bpePair">—</strong></span>
         </div>
         <div class="bpe-tokens" id="bpeTokens"></div>
-        <p class="cap">每点一次合并，会找到当前出现次数最多的相邻 token 对并合并。这就是 BPE 的全部精髓。</p>
+        <div class="bpe-history" id="bpeHistory"></div>
+        <p class="cap">真实 minimind tokenizer 在 1.5GB 中文语料上跑了几千次合并，最终得到 6400 个 token 的词表。整个训练只要 ~3 分钟。</p>
       </div>
 
       <h3>5.2 实际训练词表</h3>
@@ -460,10 +622,13 @@ python train_tokenizer.py
         <p class="cap">第 t 个位置预测第 t+1 个 token。所以 <code>X = ids[:-1], Y = ids[1:]</code>。</p>
       </div>
 
-      <h3>6.2 数据格式</h3>
-      <pre><code class="language-json">// pretrain_hq.jsonl 每行一个 JSON
-{"text": "中华人民共和国是一个位于东亚的国家..."}
-{"text": "Python 是一种解释型、面向对象的编程语言..."}</code></pre>
+      <h3>6.2 真实数据格式</h3>
+      <p>下面是 <code>pretrain_hq.jsonl</code>（约 1.5 GB / ~4.2M 条）的几条真实样本：</p>
+      <pre><code class="language-json">{"text": "鉴别一组中文文章的风格和特点，例如官方、口语、文言等。需要提供样例文章才能准确鉴别..."}
+{"text": "请按照以下要求生成一段描述：地点：现代都市，主角是一名出租车司机..."}
+{"text": "Python是一种高级编程语言，由Guido van Rossum于1989年圣诞节期间发明..."}
+{"text": "在C++中实现一个排序算法。下面是一个使用快速排序算法对数组进行排序的C++程序..."}</code></pre>
+      <p class="cap">数据被丢进 tokenizer 编码成 ids 之后，就是<strong>一段段连续的整数序列</strong>。模型要做的，就是看着前面所有 token 预测下一个。</p>
 
       <h3>6.3 训练循环核心代码</h3>
       <pre><code class="language-python"># trainer/train_pretrain.py 核心
@@ -559,14 +724,21 @@ torchrun --nproc_per_node=4 train_pretrain.py --use_wandb</code></pre>
         \[ \mathcal{L}_{SFT} = \frac{\sum_t m_t \cdot \text{CE}(\hat{y}_t, y_t)}{\sum_t m_t} \]
       </div>
 
-      <h3>7.3 数据格式（ChatML）</h3>
-      <pre><code class="language-json">// sft_mini_512.jsonl
+      <h3>7.3 真实数据格式（ChatML）</h3>
+      <p>下面是 <code>sft_mini_512.jsonl</code> 中的真实样本：</p>
+      <pre><code class="language-json">{
+  "conversations": [
+    {"role": "user", "content": "请告诉我在中国古代的“四大发明”是什么？"},
+    {"role": "assistant", "content": "中国古代的“四大发明”是指造纸术、印刷术、火药和指南针。这些发明对世界历史产生了深远的影响。"}
+  ]
+}
 {
   "conversations": [
-    {"role": "user", "content": "中国的首都是哪里？"},
-    {"role": "assistant", "content": "中国的首都是北京。"}
+    {"role": "user", "content": "我最近在准备马拉松比赛，能给我一些训练建议吗？"},
+    {"role": "assistant", "content": "当然可以！以下是一些建议：\n\n1. 制定计划：根据当前体能和目标制定每周训练表..."}
   ]
 }</code></pre>
+      <p class="cap">SFT 数据集的关键不在数量，而在 <strong>对话风格的多样性和回答质量</strong>。<code>sft_mini_512.jsonl</code> 约 1.2GB / 1M 条对话。</p>
 
       <h3>7.4 关键代码：动态生成 mask</h3>
       <pre><code class="language-python"># dataset/lm_dataset.py - SFTDataset
@@ -618,26 +790,38 @@ python train_full_sft.py \
       </div>
 
       <div class="lora-demo">
-        <h4>互动演示：调整秩 r 看参数量变化</h4>
+        <h4>互动演示：调整秩 r 实时计算参数量</h4>
+        <div class="lora-presets">
+          快速试一下 minimind 真实场景：
+          <button class="lora-preset" data-d="512" data-r="8">MiniMind2-Small (d=512, r=8) 默认</button>
+          <button class="lora-preset" data-d="768" data-r="8">MiniMind2 (d=768, r=8)</button>
+          <button class="lora-preset" data-d="512" data-r="16">医疗 LoRA (d=512, r=16)</button>
+          <button class="lora-preset" data-d="512" data-r="4">极致压缩 (d=512, r=4)</button>
+        </div>
         <div class="lora-controls">
           <label>原始矩阵维度 d: <input type="range" id="loraD" min="64" max="1024" step="64" value="512"><span id="loraDVal">512</span></label>
           <label>LoRA 秩 r: <input type="range" id="loraR" min="1" max="64" value="8"><span id="loraRVal">8</span></label>
         </div>
         <div class="lora-stats">
           <div class="lora-stat">
-            <div class="lora-stat-label">原始参数量 (W)</div>
+            <div class="lora-stat-label">原始单矩阵参数</div>
             <div class="lora-stat-num" id="loraOrig">262,144</div>
           </div>
           <div class="lora-stat">
-            <div class="lora-stat-label">LoRA 参数量 (A+B)</div>
+            <div class="lora-stat-label">LoRA 单矩阵参数</div>
             <div class="lora-stat-num" id="loraNew">8,192</div>
           </div>
           <div class="lora-stat">
             <div class="lora-stat-label">压缩比</div>
             <div class="lora-stat-num" id="loraRatio">3.13%</div>
           </div>
+          <div class="lora-stat">
+            <div class="lora-stat-label">整模型 LoRA 文件大小</div>
+            <div class="lora-stat-num" id="loraSize">≈ 1.50 MB</div>
+          </div>
         </div>
         <svg id="loraSvg" viewBox="0 0 700 240"></svg>
+        <p class="cap">📍 真实数据：MiniMind2-Small 整个 LoRA 文件只有 ~1.5MB，比 26M 的全量 SFT 权重小 30 倍！正因为这么小，可以为不同领域（医疗、法律、客服...）各训一份 LoRA 然后随用随换。</p>
       </div>
 
       <h3>8.2 关键实现</h3>
@@ -699,10 +883,11 @@ python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
       </div>
 
       <div class="distill-demo">
-        <h4>互动演示：温度 T 的作用</h4>
-        <p>温度越高，老师的输出概率越"平缓"，包含的暗知识就越多（"狗"和"猫"的概率都不那么靠近 0/1）。</p>
+        <h4>互动演示：温度 T 在真实 LLM 场景下的作用</h4>
+        <p>下面是一个真实的下一 token 预测场景：prompt 是 "中国的首都是____"。老师模型在该位置输出 7 个候选 token 的 logits，温度 T 调整了它们的概率分布。<strong>拖动滑块感受 T 如何让"暗知识"显现出来</strong>。</p>
         <div class="distill-controls">
           <label>温度 T: <input type="range" id="distillT" min="0.5" max="5" step="0.1" value="1.5"><span id="distillTVal">1.5</span></label>
+          <span style="color:var(--text-dim);font-size:13px;margin-left:12px">MiniMind 默认 T=1.5</span>
         </div>
         <div class="distill-bars" id="distillBars"></div>
       </div>
@@ -733,11 +918,19 @@ loss = alpha * ce_loss + (1 - alpha) * distill_loss</code></pre>
       <h2><span class="num">10</span> 步骤⑥：DPO 直接偏好优化</h2>
       <p>DPO 是一种 <strong>不需要 RL 框架</strong> 就能让模型对齐人类偏好的算法。它把"提高好回答概率，降低坏回答概率"的目标直接转成一个简单的二分类损失。</p>
 
-      <h3>10.1 数据格式</h3>
+      <h3>10.1 真实数据格式</h3>
+      <p>下面是 <code>dpo.jsonl</code> 的真实样本（同一个 user prompt 配对一个高质量回答和一个低质量回答）：</p>
       <pre><code class="language-json">{
-  "chosen":   [{"role":"user","content":"..."},{"role":"assistant","content":"好回答"}],
-  "rejected": [{"role":"user","content":"..."},{"role":"assistant","content":"坏回答"}]
+  "chosen": [
+    {"role": "user", "content": "如何向他人征求反馈？"},
+    {"role": "assistant", "content": "1. 明确询问对方对自己的特定方面的看法。\n2. 营造一个开放且无威胁的氛围，让对方感到舒服。\n3. 用积极的语言鼓励对方分享真实想法..."}
+  ],
+  "rejected": [
+    {"role": "user", "content": "如何向他人征求反馈？"},
+    {"role": "assistant", "content": "你可以直接问对方。"}
+  ]
 }</code></pre>
+      <p class="cap">注意：<code>chosen</code> 和 <code>rejected</code> 共享 user 部分，区别只在 assistant。DPO 学的就是"在同一上下文下，更倾向 chosen 而不是 rejected"。</p>
 
       <h3>10.2 损失函数</h3>
       <div class="formula">
@@ -851,9 +1044,10 @@ loss = policy_loss + vf_coef * value_loss + kl_coef * kl_ref</code></pre>
       </div>
 
       <div class="grpo-demo">
-        <h4>互动演示：组内归一化</h4>
-        <p>每个 prompt 生成 8 个回答，用组的均值和方差归一化得到优势 A。</p>
-        <button id="grpoSample">🎲 重新采样奖励</button>
+        <h4>互动演示：用真实数学题观察 GRPO 工作机制</h4>
+        <p>给定 prompt <code>"1+1=?"</code>，模型采样 8 条不同质量的回答。每个回答经过奖励模型 + 格式打分后得到 R，再做组内归一化得到优势 A。<strong>注意 A 为正的回答会被推动学习，A 为负的会被压制</strong>。</p>
+        <button id="grpoSample">🎲 重新采样奖励（模拟 reward model 的不稳定）</button>
+        <div class="grpo-stats" id="grpoStats"></div>
         <div class="grpo-grid" id="grpoGrid"></div>
       </div>
 
@@ -933,12 +1127,14 @@ python train_spo.py --beta 0.02 \
         <div class="moe-output">加权求和 + 共享专家输出</div>
       </div>
 
-      <h3>13.2 互动演示：Top-K 路由</h3>
+      <h3>13.2 互动演示：4 个专精专家的路由分工</h3>
       <div class="moe-routing-demo">
-        <p>下面我们模拟 8 个 token 的路由，每个 token 通过 Gate 得到 4 个专家得分，再选出 top-2。</p>
-        <button id="moeReroll">🎲 重新生成 token 路由</button>
+        <p>这里我们假设训练充分后的 MoE 模型涌现出了 4 个专精专家：<strong>🇨🇳 中文专家、💻 代码专家、🔢 数学专家、🅰️ 英文专家</strong>。下面观察 8 个有意义的 token 是如何被路由到 top-2 专家的。</p>
+        <button id="moeReroll">🎲 重新采样路由（模拟训练过程中的扰动）</button>
         <div class="moe-route-grid" id="moeRouteGrid"></div>
         <div class="moe-load" id="moeLoad"></div>
+        <div class="moe-insight" id="moeInsight"></div>
+        <p class="cap">⚠️ <strong>实际训练时专家不会自动按"任务"分工</strong>，路由模式会按 hidden 表征聚类。但只要足够数据多样，<em>不同专家会负责不同输入分布</em>是必然的。</p>
       </div>
 
       <h3>13.3 Gate 网络代码</h3>
@@ -980,41 +1176,68 @@ python train_full_sft.py --use_moe 1 --from_weight pretrain
       <h2><span class="num">14</span> 互动实验室</h2>
       <p>本节集中所有可交互模块，帮你直观感受 LLM 的内部机理。</p>
 
-      <h3>14.1 注意力分数可视化</h3>
-      <p>下面是一个 6 token 的因果注意力。每行是一个查询，颜色越深代表权重越大。注意 <strong>下三角</strong> 结构 —— 这就是因果掩码。</p>
+      <h3>14.1 注意力分数可视化（句子："中国的首都是北京"）</h3>
+      <p>每一行 Q<sub>i</sub> 是第 i 个 token 作为查询时，对前面（含自己）所有 token 的注意力分布。下三角结构来自因果掩码 —— 第 i 个 token 永远看不到 i 之后的内容。</p>
       <div class="attn-demo">
-        <button id="attnReroll">🔄 重新采样</button>
+        <button id="attnReroll">🔄 加点训练噪声重采样</button>
         <div class="attn-tokens" id="attnTokens">
-          <span>北</span><span>京</span><span>是</span><span>中</span><span>国</span><span>的</span>
+          <span></span><span>K0:中</span><span>K1:国</span><span>K2:的</span><span>K3:首</span><span>K4:都</span><span>K5:是</span><span>K6:北</span><span>K7:京</span>
         </div>
         <div class="attn-grid" id="attnGrid"></div>
+        <div class="attn-insight" id="attnInsight"></div>
       </div>
 
       <h3>14.2 Tokenizer 体验</h3>
-      <p>输入一段中英混合文本，看 BPE（这里用简化模拟）会切成什么样的子词：</p>
+      <p>输入一段中英混合文本，模拟 minimind tokenizer 的切分行为。<strong>不同颜色代表不同 token 类型</strong>。</p>
       <div class="tok-playground">
+        <div class="tok-presets">
+          快速试试：
+          <button class="tok-preset" data-text="MiniMind 是一个 26M 参数的小模型，Hello World!">中英混合</button>
+          <button class="tok-preset" data-text="def quick_sort(arr): return sorted(arr) if len(arr) &lt; 2 else ...">代码片段</button>
+          <button class="tok-preset" data-text="今天北京的天气怎么样？什么时候适合去爬长城？">中文对话</button>
+          <button class="tok-preset" data-text="The quick brown fox jumps over the lazy dog 1234567">长英文</button>
+        </div>
         <textarea id="tokInput" rows="3">MiniMind 是一个 26M 参数的小模型。Hello World!</textarea>
         <button id="tokRun">分词</button>
         <div class="tok-out" id="tokOut"></div>
         <div class="tok-stats" id="tokStats"></div>
       </div>
 
+      <h3>14.3 训练日志实时模拟器</h3>
+      <p>选择一个训练阶段，<strong>模拟真实跑训练时 stdout 的样子</strong>。这就是你 conda 环境激活后跑 <code>python train_xxx.py</code> 会看到的输出（已加速 100x）。</p>
+      <div class="tlog-demo">
+        <div class="tlog-controls">
+          <select id="tlStage">
+            <option value="pretrain">Pretrain（hidden=512, 8 层）</option>
+            <option value="sft">SFT（基于 pretrain）</option>
+            <option value="dpo">DPO（基于 full_sft）</option>
+            <option value="grpo">GRPO（基于 reason）</option>
+          </select>
+          <button id="tlStart">▶ 开始</button>
+          <button id="tlStop">⏸ 停止</button>
+        </div>
+        <div class="tl-out" id="tlOut"></div>
+        <p class="cap">真实训练时这些日志每 100 步打一次。模拟器加快了节奏，方便你看完整收敛趋势。</p>
+      </div>
+
+      <h3>14.4 训练 Loss 曲线（基于 README 真实曲线形态）</h3>
+
       <h3>14.3 训练 Loss 曲线（示意）</h3>
       <div class="loss-charts">
         <div class="loss-card">
           <div class="loss-title">Pretrain Loss</div>
           <svg class="loss-svg" id="lossPretrain" viewBox="0 0 300 150"></svg>
-          <div class="loss-meta">起始 ~7.5 → 收敛 ~2.3，1 个 epoch 约 4 万步</div>
+          <div class="loss-meta">起始 ~9.0 → 收敛 ~2.5，单 3090 跑 1 epoch 约 <strong>1.1 小时</strong>（26M 模型）</div>
         </div>
         <div class="loss-card">
           <div class="loss-title">SFT Loss</div>
           <svg class="loss-svg" id="lossSFT" viewBox="0 0 300 150"></svg>
-          <div class="loss-meta">起始 ~3.2 → 收敛 ~1.4</div>
+          <div class="loss-meta">起始 ~3.0 → 收敛 ~1.4，单 3090 约 <strong>1 小时</strong></div>
         </div>
         <div class="loss-card">
           <div class="loss-title">DPO Loss</div>
           <svg class="loss-svg" id="lossDPO" viewBox="0 0 300 150"></svg>
-          <div class="loss-meta">起始 ~0.69 (=ln 2) → 缓慢下降</div>
+          <div class="loss-meta">起始 ~0.69 (=ln 2) → 缓慢降至 ~0.4，单 3090 约 <strong>6 小时</strong></div>
         </div>
       </div>
     </section>

@@ -1001,6 +1001,351 @@ kbd {
   .attn-tokens, .attn-grid { grid-template-columns: 60px repeat(6, 1fr); }
 }
 
+/* ===== 实战版新增样式 ===== */
+
+/* BPE 历史 */
+.bpe-history {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border-radius: 8px;
+  font-size: 13px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.bpe-hist-row {
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border);
+}
+.bpe-hist-row:last-child { border-bottom: none; }
+.bpe-hist-step {
+  display: inline-block;
+  width: 36px;
+  color: var(--text-dim);
+  font-family: ui-monospace, monospace;
+}
+.bpe-hist-merged {
+  background: rgba(245, 158, 11, .25);
+  color: var(--hl);
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.bpe-hist-count {
+  color: var(--text-dim);
+  margin-left: 6px;
+  font-size: 12px;
+}
+.hint-row {
+  background: rgba(88, 166, 255, .06);
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  margin: 0 0 12px;
+}
+
+/* LoRA 预设 */
+.lora-presets {
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.lora-preset, .tok-preset {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  margin: 2px 4px 2px 0;
+  cursor: pointer;
+  transition: all .15s;
+}
+.lora-preset:hover, .tok-preset:hover {
+  background: var(--bg-card);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 蒸馏 prompt 卡片 */
+.distill-prompt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg);
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+}
+.distill-prompt-tag {
+  background: var(--accent);
+  color: white;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.distill-prompt-text {
+  font-family: ui-monospace, monospace;
+  font-size: 14px;
+}
+.distill-blank {
+  display: inline-block;
+  background: rgba(245, 158, 11, .25);
+  padding: 0 8px;
+  border-radius: 3px;
+  color: var(--hl);
+  font-weight: 700;
+}
+.distill-prompt-cap {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin: 4px 0 8px;
+}
+.distill-bar-label {
+  width: 110px;
+  text-align: right;
+  font-size: 13px;
+}
+.distill-bar-role {
+  display: block;
+  font-size: 10px;
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.distill-analysis {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: rgba(20, 184, 166, .08);
+  border-radius: 6px;
+  font-size: 13px;
+  border-left: 3px solid var(--grad-3);
+}
+
+/* GRPO 真实场景 */
+.grpo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+.grpo-cell {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.grpo-cell-text {
+  font-family: ui-monospace, monospace;
+  background: var(--bg-card);
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.grpo-cell-tag {
+  font-size: 12px;
+  color: var(--text);
+}
+.grpo-cell-stats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.grpo-cell-stats .a { font-weight: 700; }
+.grpo-stats {
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.grpo-insight {
+  background: rgba(245, 158, 11, .08);
+  border-left: 3px solid var(--hl);
+  padding: 6px 10px;
+  border-radius: 4px;
+  margin-top: 4px;
+}
+.kbd-key {
+  background: var(--accent);
+  color: white;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* MoE 改进 */
+.moe-token-type {
+  font-size: 10px;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.moe-token-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 4px;
+  background: var(--bg-card);
+  border-radius: 3px;
+  position: relative;
+  overflow: hidden;
+}
+.moe-bar-label { font-size: 11px; flex-shrink: 0; }
+.moe-bar-pct { font-size: 10px; color: var(--text-dim); margin-left: auto; }
+.moe-token-bar-fill {
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  background: var(--text-dim);
+  transition: width .3s, background .3s;
+  opacity: .25;
+  border-radius: 3px;
+}
+.moe-token-bar.selected .moe-token-bar-fill { opacity: .75; }
+.moe-load-pct { font-size: 11px; color: var(--text-dim); }
+.moe-insight {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: rgba(99, 102, 241, .08);
+  border-left: 3px solid var(--grad-1);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+/* Attention 改进 */
+.attn-cell.masked {
+  background: var(--bg) !important;
+  opacity: .25;
+  color: var(--text-dim) !important;
+}
+.attn-insight {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: rgba(20, 184, 166, .08);
+  border-left: 3px solid var(--grad-3);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+/* Tokenizer Playground 预设 */
+.tok-presets {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+
+/* 训练日志模拟器 */
+.tlog-demo {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin: 16px 0;
+}
+.tlog-controls {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.tlog-controls select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.tl-out {
+  background: #000;
+  color: #d0e1ff;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  height: 320px;
+  overflow-y: auto;
+  border: 1px solid #333;
+}
+.tl-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+.tl-line.tl-cmd  { color: #98ff98; font-weight: 700; }
+.tl-line.tl-debug { color: #888; font-style: italic; }
+.tl-line.tl-info { color: #ffd97d; }
+.tl-line.tl-save { color: #87ceeb; }
+.tl-line.tl-done { color: #98ff98; font-weight: 700; }
+
+/* 性能对比表 */
+.perf-table th, .perf-table td {
+  text-align: center;
+  font-size: 13px;
+}
+.perf-table td:first-child { text-align: left; }
+.perf-table small { color: var(--text-dim); display: block; }
+
+/* Walkthrough */
+.walkthrough {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 20px 0;
+}
+.walk-step {
+  display: flex;
+  gap: 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  align-items: flex-start;
+}
+.walk-step.optional {
+  background: linear-gradient(135deg, rgba(245, 158, 11, .04), transparent);
+  border-style: dashed;
+}
+.walk-num {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--grad-1), var(--grad-2));
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+.walk-step.optional .walk-num {
+  background: linear-gradient(135deg, var(--hl), var(--grad-2));
+}
+.walk-content { flex: 1; min-width: 0; }
+.walk-content h4 { margin: 0 0 8px; font-size: 15px; color: var(--accent); }
+.walk-content pre { margin: 6px 0; }
+.walk-note {
+  background: rgba(88, 166, 255, .06);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  margin: 6px 0 0;
+  color: var(--text-dim);
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }
