@@ -134,19 +134,91 @@ pip install -r requirements.txt
 #   peft==0.7.1        — LoRA 等参数高效微调
 #   streamlit          — Web UI 推理</code></pre>
 
-      <h3>2.2 数据集下载</h3>
-      <p>把所需的 <code>jsonl</code> 数据放到 <code>./dataset/</code> 目录。常用文件：</p>
+      <h3>2.2 你当前的数据集清单</h3>
+      <p>本机 <code>./dataset/</code> 中已经下载的文件（基于实际扫描）：</p>
       <table class="data-table">
-        <thead><tr><th>文件名</th><th>用途</th><th>大小（约）</th></tr></thead>
+        <thead><tr><th>文件名</th><th>大小</th><th>用途</th><th>状态</th></tr></thead>
         <tbody>
-          <tr><td><code>pretrain_hq.jsonl</code></td><td>预训练（次词预测）</td><td>1.6 GB</td></tr>
-          <tr><td><code>sft_mini_512.jsonl</code></td><td>SFT 监督微调</td><td>1.2 GB</td></tr>
-          <tr><td><code>dpo.jsonl</code></td><td>DPO 偏好对齐</td><td>0.9 GB</td></tr>
-          <tr><td><code>r1_mix_1024.jsonl</code></td><td>R1 风格推理蒸馏</td><td>0.3 GB</td></tr>
-          <tr><td><code>rlaif-mini.jsonl</code></td><td>PPO/GRPO/SPO 提示数据</td><td>10 MB</td></tr>
-          <tr><td><code>lora_*.jsonl</code></td><td>LoRA 领域微调（医疗/身份等）</td><td>~1 MB</td></tr>
+          <tr>
+            <td><code>pretrain_hq.jsonl</code></td>
+            <td>1.5 GB</td>
+            <td>预训练（next-token），全量 4M+ 条高质量中文</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>tokenizer_train.jsonl</code></td>
+            <td>0.96 GB</td>
+            <td>训练 BPE 分词器专用语料</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>sft_mini_512.jsonl</code></td>
+            <td>1.15 GB</td>
+            <td>SFT 入门版（512 长度，约 1M 对话）<strong>推荐入门</strong></td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr class="dim-row">
+            <td><code>sft_mini_512 (1).jsonl</code></td>
+            <td>1.15 GB</td>
+            <td>⚠️ 与上一行完全相同，可以删除省 1.15 GB 磁盘</td>
+            <td class="warn">⚠️ 重复</td>
+          </tr>
+          <tr>
+            <td><code>sft_512.jsonl</code></td>
+            <td>7.0 GB</td>
+            <td>SFT 标准版（数据量大 6 倍）</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>sft_1024.jsonl</code></td>
+            <td>5.2 GB</td>
+            <td>SFT 长上下文版（1024 长度）</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>sft_2048.jsonl</code></td>
+            <td>8.3 GB</td>
+            <td>SFT 超长上下文版（2048 长度，多轮对话居多）</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>r1_mix_1024.jsonl</code></td>
+            <td>0.34 GB</td>
+            <td>R1 风格推理蒸馏（含 <code>&lt;think&gt;</code> 标签）</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr class="missing-row">
+            <td><code>dpo.jsonl</code></td>
+            <td>~0.9 GB</td>
+            <td>DPO 偏好对齐（chosen/rejected 配对）</td>
+            <td class="bad">❌ 未下载</td>
+          </tr>
+          <tr class="missing-row">
+            <td><code>rlaif-mini.jsonl</code></td>
+            <td>~10 MB</td>
+            <td>PPO/GRPO/SPO 强化学习提示数据</td>
+            <td class="bad">❌ 未下载</td>
+          </tr>
+          <tr class="missing-row">
+            <td><code>lora_medical.jsonl</code>, <code>lora_identity.jsonl</code></td>
+            <td>~1 MB</td>
+            <td>领域微调 LoRA</td>
+            <td class="bad">❌ 未下载</td>
+          </tr>
         </tbody>
       </table>
+
+      <div class="callout">
+        <strong>📊 你手上的数据总量：约 27 GB</strong>，已经可以跑完<strong>预训练 + SFT + R1 推理蒸馏</strong>整条主线。
+        想做 DPO / RLHF / LoRA 领域微调，需要再去
+        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope 数据集</a>
+        下载缺失的 3 个文件（合计 ~1 GB）。
+      </div>
+
+      <div class="callout warn">
+        <strong>🧹 立即可省 1.15 GB：</strong> <code>sft_mini_512 (1).jsonl</code> 是重复下载，可以删除。
+        <pre style="margin:6px 0"><code class="language-bash">rm "dataset/sft_mini_512 (1).jsonl"</code></pre>
+      </div>
 
       <h3>2.3 项目目录结构</h3>
       <pre class="tree"><code>minimind/
@@ -233,95 +305,115 @@ pip install -r requirements.txt
 
     <!-- ============== 新增章节: 最小可复现路线 ============== -->
     <section id="walkthrough" class="section">
-      <h2><span class="num">2.5</span> ✨ 最小可复现路线（30 行命令搞定）</h2>
-      <p>如果你想 <strong>立刻动手跑一遍完整流程</strong>，这是最短路径。前提条件：3090/4090 一张卡，<code>conda activate learn-llm</code> 已就绪。</p>
+      <h2><span class="num">2.5</span> ✨ 基于你已有数据的实战路线</h2>
+      <p>根据 <code>./dataset/</code> 扫描结果，你已经具备跑完 <strong>① 预训练 → ② SFT → ③ R1 推理蒸馏</strong>的全部数据。下面是面向你具体情况的逐步操作。</p>
 
       <div class="walkthrough">
         <div class="walk-step">
+          <div class="walk-num">0</div>
+          <div class="walk-content">
+            <h4>（可选）清理重复文件，省 1.15 GB</h4>
+            <pre><code class="language-bash">cd C:\code-base\minimind
+rm "dataset/sft_mini_512 (1).jsonl"</code></pre>
+            <p class="walk-note">⚠️ 你的 <code>sft_mini_512.jsonl</code> 和 <code>sft_mini_512 (1).jsonl</code> MD5 相同（都是 1232540940 字节），删除括号版即可。</p>
+          </div>
+        </div>
+
+        <div class="walk-step">
           <div class="walk-num">1</div>
           <div class="walk-content">
-            <h4>下载最小数据集（~2.8 GB）</h4>
-            <pre><code class="language-bash"># 从 modelscope 下载这两个文件即可起步
-# 网址：https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files
-#   pretrain_hq.jsonl  (~1.6 GB)
-#   sft_mini_512.jsonl (~1.2 GB)
-# 放到 ./dataset/ 目录</code></pre>
+            <h4>分词器：直接用现成的</h4>
+            <pre><code class="language-bash"># 项目已自带 ./model/tokenizer.json（训练过的 6400 词表）
+ls model/tokenizer.json model/tokenizer_config.json
+# 跳过 train_tokenizer.py 这一步</code></pre>
+            <p class="walk-note">💡 想自己跑一遍熟悉流程的话：<code>cd scripts && python train_tokenizer.py</code>，3 分钟搞定。</p>
           </div>
         </div>
 
         <div class="walk-step">
           <div class="walk-num">2</div>
           <div class="walk-content">
-            <h4>训练 tokenizer（约 3 分钟）</h4>
-            <pre><code class="language-bash">cd scripts
-python train_tokenizer.py
-# 输出：../model/tokenizer.json + tokenizer_config.json</code></pre>
-            <p class="walk-note">💡 已经有 <code>tokenizer.json</code> 的话可跳过。</p>
+            <h4>预训练（用你的 pretrain_hq.jsonl，约 1.1 小时）</h4>
+            <pre><code class="language-bash">conda activate learn-llm
+cd trainer
+python train_pretrain.py \
+    --data_path ../dataset/pretrain_hq.jsonl \
+    --epochs 1 \
+    --batch_size 32
+
+# 完成后：../out/pretrain_512.pth (~52 MB)</code></pre>
+            <p class="walk-note">💡 显存 &lt; 24GB 就把 <code>--batch_size</code> 减半，同时 <code>--accumulation_steps</code> 翻倍。</p>
           </div>
         </div>
 
         <div class="walk-step">
           <div class="walk-num">3</div>
           <div class="walk-content">
-            <h4>预训练（约 1.1 小时）</h4>
-            <pre><code class="language-bash">cd ../trainer
-python train_pretrain.py --use_wandb
-# 输出：../out/pretrain_512.pth (~52 MB)</code></pre>
-            <p class="walk-note">💡 显存不够？把 <code>--batch_size 32</code> 调小，或加 <code>--accumulation_steps 16</code>。</p>
+            <h4>SFT 监督微调（推荐先用 mini 版，约 1 小时）</h4>
+            <pre><code class="language-bash">python train_full_sft.py \
+    --data_path ../dataset/sft_mini_512.jsonl \
+    --from_weight pretrain \
+    --epochs 2 --batch_size 16
+
+# 完成后：../out/full_sft_512.pth</code></pre>
+            <p class="walk-note">💡 跑通这步之后，可以换成 <code>sft_512.jsonl</code>（7 GB）重新训一遍，效果会显著提升（README 中 MiniMind2-Small 用的就是大版本）。</p>
           </div>
         </div>
 
         <div class="walk-step">
           <div class="walk-num">4</div>
           <div class="walk-content">
-            <h4>SFT 监督微调（约 1 小时）</h4>
-            <pre><code class="language-bash">python train_full_sft.py --from_weight pretrain --use_wandb
-# 输出：../out/full_sft_512.pth</code></pre>
+            <h4>试聊一下！</h4>
+            <pre><code class="language-bash">cd ..
+python eval_llm.py --weight full_sft
+
+# 你会看到：
+# [0] 自动测试
+# [1] 手动输入
+# 👶: 你好
+# 🤖️: 你好！我是一个智能对话助手，能帮你解答各种问题...</code></pre>
+            <p class="walk-note">💡 或者打开 <a href="#lab">Section 14.5 实时实验台</a>，启动 <code>server.py</code> 后直接在 H5 页面里聊天。</p>
           </div>
         </div>
 
         <div class="walk-step">
           <div class="walk-num">5</div>
           <div class="walk-content">
-            <h4>试聊一下！</h4>
-            <pre><code class="language-bash">cd ..
-python eval_llm.py --weight full_sft
-
-# 你会看到：
-# 👶: 你好
-# 🤖️: 你好！我是一个智能对话助手，能帮你解答各种问题...
-
-# 或起 Web UI（需要先把 .pth 转成 HF 格式）：
-python scripts/convert_model.py --weight full_sft
-streamlit run scripts/web_demo.py</code></pre>
-          </div>
-        </div>
-
-        <div class="walk-step optional">
-          <div class="walk-num">+</div>
-          <div class="walk-content">
-            <h4>选做：DPO 偏好对齐（约 6 小时）</h4>
-            <pre><code class="language-bash">cd trainer
-# 下载 dpo.jsonl 到 ../dataset/
-python train_dpo.py --from_weight full_sft --use_wandb
-# 输出：../out/dpo_512.pth — 比 full_sft 更"礼貌、合规"的版本</code></pre>
-          </div>
-        </div>
-
-        <div class="walk-step optional">
-          <div class="walk-num">+</div>
-          <div class="walk-content">
-            <h4>选做：训练一个领域 LoRA（10 分钟）</h4>
-            <pre><code class="language-bash"># 先把 lora_medical.jsonl 放到 ../dataset/
-python train_lora.py \
-    --data_path ../dataset/lora_medical.jsonl \
-    --lora_name lora_medical \
+            <h4>R1 推理蒸馏（用你的 r1_mix_1024.jsonl，约 7.5 小时）</h4>
+            <pre><code class="language-bash">python train_distill_reason.py \
+    --data_path ../dataset/r1_mix_1024.jsonl \
     --from_weight full_sft \
-    --epochs 50 --batch_size 32 --learning_rate 1e-4
-# 输出：../out/lora/lora_medical_512.pth (~1.5 MB)
+    --max_seq_len 1024 \
+    --learning_rate 1e-6
 
-# 推理时挂上：
-cd .. && python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
+# 完成后：../out/reason_512.pth（带 think 推理能力的版本）</code></pre>
+            <p class="walk-note">⚠️ 原始流程是 <code>dpo → reason</code>，但你还没下载 <code>dpo.jsonl</code>，可以先跳过 DPO 直接用 <code>full_sft</code> 作为起点，效果也能跑通。</p>
+          </div>
+        </div>
+
+        <div class="walk-step optional">
+          <div class="walk-num">+</div>
+          <div class="walk-content">
+            <h4>缺失数据集补充下载（需要 DPO / RLHF / LoRA 时）</h4>
+            <pre><code class="language-bash"># 从 ModelScope 补 3 个文件到 ./dataset/
+# https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files
+#   dpo.jsonl              ~0.9 GB
+#   rlaif-mini.jsonl       ~10 MB
+#   lora_medical.jsonl     ~1 MB
+#   lora_identity.jsonl    ~1 MB</code></pre>
+          </div>
+        </div>
+
+        <div class="walk-step optional">
+          <div class="walk-num">+</div>
+          <div class="walk-content">
+            <h4>选做：用大数据集再训一遍（24-30 小时）</h4>
+            <pre><code class="language-bash"># 你已经有 sft_512.jsonl (7 GB) — 比 sft_mini_512 大 6 倍
+python train_full_sft.py \
+    --data_path ../dataset/sft_512.jsonl \
+    --from_weight pretrain \
+    --epochs 2 --batch_size 16
+# 训练时间约 6-8 小时，但输出的助手能力会显著优于 mini 版</code></pre>
           </div>
         </div>
       </div>
@@ -576,7 +668,16 @@ assert tokenizer.token_to_id("&lt;|im_end|&gt;") == 2</code></pre>
         <pre><code class="language-bash">conda activate learn-llm
 cd scripts
 python train_tokenizer.py
-# 输出： ../model/tokenizer.json + tokenizer_config.json</code></pre>
+# 输出： ../model/tokenizer.json + tokenizer_config.json
+# 单 3090 上跑约 3-5 分钟</code></pre>
+      </div>
+
+      <div class="callout note">
+        <strong>📌 关于训练语料：</strong>
+        <code>scripts/train_tokenizer.py</code> 第 23 行默认写死了 <code>data_path = '../dataset/pretrain_hq.jsonl'</code>。
+        你手上还有一份 <code>tokenizer_train.jsonl</code>（0.96 GB，专为训练分词器准备）。如果想用它，改一下源码即可：
+        <pre style="margin:6px 0"><code class="language-python">data_path = '../dataset/tokenizer_train.jsonl'  # 改成这行</code></pre>
+        其实差别不大 —— 项目自带的 <code>model/tokenizer.json</code> 就是已经训练好的版本，<strong>大多数情况下你不需要重训分词器</strong>，直接用现成的即可。
       </div>
 
       <h3>5.3 ChatML 模板</h3>
@@ -624,13 +725,12 @@ python train_tokenizer.py
         <p class="cap">第 t 个位置预测第 t+1 个 token。所以 <code>X = ids[:-1], Y = ids[1:]</code>。</p>
       </div>
 
-      <h3>6.2 真实数据格式</h3>
-      <p>下面是 <code>pretrain_hq.jsonl</code>（约 1.5 GB / ~4.2M 条）的几条真实样本：</p>
-      <pre><code class="language-json">{"text": "鉴别一组中文文章的风格和特点，例如官方、口语、文言等。需要提供样例文章才能准确鉴别..."}
-{"text": "请按照以下要求生成一段描述：地点：现代都市，主角是一名出租车司机..."}
-{"text": "Python是一种高级编程语言，由Guido van Rossum于1989年圣诞节期间发明..."}
-{"text": "在C++中实现一个排序算法。下面是一个使用快速排序算法对数组进行排序的C++程序..."}</code></pre>
-      <p class="cap">数据被丢进 tokenizer 编码成 ids 之后，就是<strong>一段段连续的整数序列</strong>。模型要做的，就是看着前面所有 token 预测下一个。</p>
+      <h3>6.2 真实数据格式（已实际抽取自你的 pretrain_hq.jsonl）</h3>
+      <p>下面这条是 <code>head -1 dataset/pretrain_hq.jsonl</code> 的原始内容，注意 <strong>每条 text 字段里包含多段被 <code>&lt;s&gt;...&lt;/s&gt;</code> 包裹的小对话/段落</strong>，目的是让一条样本就能填满 512 上下文：</p>
+      <pre><code class="language-json">{"text": "&lt;s&gt;鉴别一组中文文章的风格和特点，例如官方、口语、文言等。需要提供样例文章才能准确鉴别不同的风格和特点。&lt;/s&gt; &lt;s&gt;好的，现在帮我查一下今天的天气怎么样?今天的天气依据地区而异。请问你需要我帮你查询哪个地区的天气呢？&lt;/s&gt; &lt;s&gt;打开闹钟功能，定一个明天早上七点的闹钟。好的，我已经帮您打开闹钟功能，闹钟将在明天早上七点准时响起。&lt;/s&gt; &lt;s&gt;为以下场景..."}</code></pre>
+      <p class="cap">⚠️ <strong>意外发现：</strong>预训练数据并不是干净的文档，而是 <em>用 <code>&lt;s&gt;...&lt;/s&gt;</code> 把多段 QA / 段落拼成一条</em>。
+        模型在这种数据上做 next-token 预测，间接学到了"接龙 / 应答 / 段落生成"等多种能力。</p>
+      <p>整个 <code>pretrain_hq.jsonl</code> 在你机器上是 <strong>1.5 GB</strong>，包含约 <strong>410 万条</strong>这样的样本，对应 ~1.5B token，是 26M 模型 ~50× 的训练数据。</p>
 
       <h3>6.3 训练循环核心代码</h3>
       <pre><code class="language-python"># trainer/train_pretrain.py 核心
@@ -726,21 +826,33 @@ torchrun --nproc_per_node=4 train_pretrain.py --use_wandb</code></pre>
         \[ \mathcal{L}_{SFT} = \frac{\sum_t m_t \cdot \text{CE}(\hat{y}_t, y_t)}{\sum_t m_t} \]
       </div>
 
-      <h3>7.3 真实数据格式（ChatML）</h3>
-      <p>下面是 <code>sft_mini_512.jsonl</code> 中的真实样本：</p>
+      <h3>7.3 真实数据格式（直接从你的 sft_mini_512.jsonl 抽取）</h3>
+      <p>下面是 <code>head -1 dataset/sft_mini_512.jsonl</code> 的完整内容（assistant 回答带 Markdown 列表）：</p>
       <pre><code class="language-json">{
   "conversations": [
-    {"role": "user", "content": "请告诉我在中国古代的“四大发明”是什么？"},
-    {"role": "assistant", "content": "中国古代的“四大发明”是指造纸术、印刷术、火药和指南针。这些发明对世界历史产生了深远的影响。"}
-  ]
-}
-{
-  "conversations": [
-    {"role": "user", "content": "我最近在准备马拉松比赛，能给我一些训练建议吗？"},
-    {"role": "assistant", "content": "当然可以！以下是一些建议：\n\n1. 制定计划：根据当前体能和目标制定每周训练表..."}
+    {
+      "role": "user",
+      "content": "请告诉我在中国古代的“四大发明”是什么？"
+    },
+    {
+      "role": "assistant",
+      "content": "中国古代的“四大发明”是指造纸术、印刷术、火药和指南针。这四项发明对世界文明的发展产生了深远的影响：\n\n1. **造纸术**：据史书记载，东汉时期的蔡伦改进了造纸工艺，使得纸张的生产更加便捷、成本更低，质量也更加优良。这一发明极大地促进了文化的传播和保存。\n\n2. **印刷术**：中国古代的印刷术最早可以追溯到唐代的雕版印刷，到了宋代发展出了活字印刷技术。印刷术的发明极大地促进了知识的传播，降低了书籍的成本，对教育和文化的发展起到了重要的推动作用。\n\n3. **火药**：火药最初是在唐代被发现的，最初可能用于医疗或炼金术。到了宋代，人们开始将火药用于军事目的，发明了各种火器。火药的发明改变了战争的面貌，对世界军事技术的发展产生了重大影响。\n\n4. **指南针**：指南针最初在中国被用于风水测量，后来逐渐发展成为航海导航的重要工具..."
+    }
   ]
 }</code></pre>
-      <p class="cap">SFT 数据集的关键不在数量，而在 <strong>对话风格的多样性和回答质量</strong>。<code>sft_mini_512.jsonl</code> 约 1.2GB / 1M 条对话。</p>
+      <p class="cap">📍 <strong>真实数据观察：</strong>回答用 Markdown 加粗 + 列表，逻辑结构清晰。这是高质量 SFT 数据的典型特征 — 模型学会的不只是"答对"，还有"如何把答案组织得有条理"。</p>
+
+      <h4>你手上的 4 个 SFT 变体如何选？</h4>
+      <table class="data-table">
+        <thead><tr><th>文件</th><th>大小</th><th>max_seq_len</th><th>推荐场景</th></tr></thead>
+        <tbody>
+          <tr><td><code>sft_mini_512.jsonl</code></td><td>1.15 GB</td><td>512</td><td>⭐ 入门首选，3090 跑 1h</td></tr>
+          <tr><td><code>sft_512.jsonl</code></td><td>7.0 GB</td><td>512</td><td>大数据正式版，跑 6~8h</td></tr>
+          <tr><td><code>sft_1024.jsonl</code></td><td>5.2 GB</td><td>1024</td><td>需要长回答能力</td></tr>
+          <tr><td><code>sft_2048.jsonl</code></td><td>8.3 GB</td><td>2048</td><td>多轮对话/长链路推理</td></tr>
+        </tbody>
+      </table>
+      <p class="cap">💡 <strong>建议路线：</strong>先用 <code>sft_mini_512.jsonl</code> 跑通整条管线，确认能输出对话之后再升级到大数据版重新训练。</p>
 
       <h3>7.4 关键代码：动态生成 mask</h3>
       <pre><code class="language-python"># dataset/lm_dataset.py - SFTDataset
@@ -784,6 +896,12 @@ python train_full_sft.py \
     <section id="lora" class="section">
       <h2><span class="num">08</span> 步骤④：LoRA 参数高效微调</h2>
       <p>LoRA 让你只训练 <strong>~1% 的参数</strong> 就能让模型适应新领域（医疗、客服、人设...）。它的数学非常优雅。</p>
+
+      <div class="callout warn">
+        <strong>📦 数据状态：</strong> 本机 <code>./dataset/lora_medical.jsonl</code> 和 <code>lora_identity.jsonl</code>
+        <span style="color:var(--bad)">❌ 还未下载</span>（合计仅 ~2 MB）。要跑 LoRA，去
+        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope</a> 下载。
+      </div>
 
       <h3>8.1 LoRA 核心思想</h3>
       <p>对每一个原本的线性层 \(W \in \mathbb{R}^{d \times d}\)，<strong>冻结 W</strong>，并加上一个低秩分解的"补丁"：</p>
@@ -920,6 +1038,12 @@ loss = alpha * ce_loss + (1 - alpha) * distill_loss</code></pre>
       <h2><span class="num">10</span> 步骤⑥：DPO 直接偏好优化</h2>
       <p>DPO 是一种 <strong>不需要 RL 框架</strong> 就能让模型对齐人类偏好的算法。它把"提高好回答概率，降低坏回答概率"的目标直接转成一个简单的二分类损失。</p>
 
+      <div class="callout warn">
+        <strong>📦 数据状态：</strong> 本机 <code>./dataset/dpo.jsonl</code> <span style="color:var(--bad)">❌ 还未下载</span>。如果想跑这一步，先去
+        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope 数据集</a>
+        下载 <code>dpo.jsonl</code>（约 0.9 GB）到 <code>./dataset/</code>。
+      </div>
+
       <h3>10.1 真实数据格式</h3>
       <p>下面是 <code>dpo.jsonl</code> 的真实样本（同一个 user prompt 配对一个高质量回答和一个低质量回答）：</p>
       <pre><code class="language-json">{
@@ -975,7 +1099,18 @@ def dpo_loss(ref_log_probs, policy_log_probs, mask, beta):
       <h2><span class="num">11</span> 步骤⑦：R1 风格推理蒸馏</h2>
       <p>让模型学会 <strong>"先思考再回答"</strong>。DeepSeek-R1 的关键发现是：在数据中插入 <code>&lt;think&gt;…&lt;/think&gt;&lt;answer&gt;…&lt;/answer&gt;</code> 标签，能让模型养成显式的链式思考习惯。</p>
 
-      <h3>11.1 数据形式</h3>
+      <h3>11.1 真实数据形式（从你的 r1_mix_1024.jsonl 抽取）</h3>
+      <p>下面是 <code>head -1 dataset/r1_mix_1024.jsonl</code> 的真实样本 —— 注意 assistant 回答以一大段 <code>&lt;think&gt;...&lt;/think&gt;</code> 推理过程开头，然后才是 <code>&lt;answer&gt;...&lt;/answer&gt;</code>：</p>
+      <pre><code class="language-json">{
+  "conversations": [
+    {"role": "user", "content": "请用一段话描述阿里巴巴集团的企业文化。"},
+    {"role": "assistant", "content": "&lt;think&gt;\n嗯，用户让我用一段话描述阿里巴巴集团的企业文化。首先，我需要明确阿里巴巴集团的平均文化是什么。企业文化的定义是企业内部发生、指导管理方向的准则和规范性的精神或规范。\n\n阿里巴巴集团在2000年代中期开始发展，之前也有类似的概念，比如微软的人工智能理念。所以，我可以从这个发展中来寻找关键词和结构。\n\n接下来，我要考虑用户可能的意图。用户可能想了解阿里巴巴的企业文化，或者需要用于某个报告、宣传材料或者内部交流中。因此，我需要确保描述既全面又有深度...\n\n最后，检查语法和结构是否正确，确保专业性和准确性，这样用户可以直接使用这段文字，或者稍作修改，就能得到满意的效果。\n&lt;/think&gt;\n&lt;answer&gt;\n阿里巴巴集团的企业文化以"客户第一、员工第二、股东第三"为核心..."}
+  ]
+}</code></pre>
+      <p class="cap">📍 <strong>关键观察：</strong>think 部分平均长度通常是 answer 的 3-5 倍。模型在 R1 训练后学到的不只是"如何回答"，更是"如何<em>思考</em>一个问题"。
+        你的 <code>r1_mix_1024.jsonl</code> 在本机是 <strong>350 MB</strong>，约 11 万条带思考链的对话。</p>
+
+      <p>简化形式（教学用）：</p>
       <pre><code class="language-text">user: 1+1=?
 assistant: &lt;think&gt;
 我需要计算 1+1。这是基本算术。1+1 应该等于 2。
@@ -1013,6 +1148,14 @@ loss = (loss * loss_mask).sum() / loss_mask_sum</code></pre>
     <section id="rlhf" class="section">
       <h2><span class="num">12</span> 步骤⑧：RLHF 强化学习对齐</h2>
       <p>到了这里，我们想用 <strong>奖励模型</strong> 给生成的内容打分，并通过强化学习推动模型生成更高分的回答。MiniMind 提供三种主流方案：PPO / GRPO / SPO。</p>
+
+      <div class="callout warn">
+        <strong>📦 数据状态：</strong> 本机 <code>./dataset/rlaif-mini.jsonl</code> <span style="color:var(--bad)">❌ 还未下载</span>。
+        此外还需要外部奖励模型 <code>internlm2-1_8b-reward</code>（约 7 GB），从
+        <a href="https://huggingface.co/internlm/internlm2-1_8b-reward" target="_blank">HuggingFace</a> 或
+        <a href="https://www.modelscope.cn/models/Shanghai_AI_Laboratory/internlm2-1_8b-reward" target="_blank">ModelScope</a>
+        clone 到 <code>../</code>（与 minimind 同级目录）。
+      </div>
 
       <h3>12.1 共同点</h3>
       <ul class="bullets">
@@ -1268,7 +1411,12 @@ python server.py
         <div class="lab-status-row"><span>可用权重</span><strong id="labWeights">—</strong></div>
       </div>
 
-      <h3>14.5.2 加载模型</h3>
+      <h3>14.5.2 数据集实时清单（动态扫描 ./dataset/）</h3>
+      <div class="lab-datasets-card" id="labDatasets">
+        <em style="color:var(--text-dim)">⏳ 启动 server.py 后这里会显示你机器上每个数据集的实际状态。</em>
+      </div>
+
+      <h3>14.5.3 加载模型</h3>
       <div class="lab-load-card">
         <div class="lab-form">
           <label>权重 <select id="labWeight"><option value="full_sft">full_sft（推荐）</option><option value="pretrain">pretrain（基座）</option><option value="dpo">dpo</option><option value="reason">reason（R1）</option></select></label>
@@ -1281,7 +1429,7 @@ python server.py
         <div class="lab-load-status" id="labLoadStatus"></div>
       </div>
 
-      <h3>14.5.3 实时对话</h3>
+      <h3>14.5.4 实时对话</h3>
       <div class="lab-chat-card">
         <div class="lab-chat-controls">
           <label>温度 <input type="range" id="labTemp" min="0.1" max="1.5" step="0.05" value="0.85"><span id="labTempVal">0.85</span></label>
@@ -1310,7 +1458,7 @@ python server.py
         <div class="lab-chat-meta" id="labChatMeta"></div>
       </div>
 
-      <h3>14.5.4 一键启动训练</h3>
+      <h3>14.5.5 一键启动训练</h3>
       <div class="lab-train-card">
         <div class="lab-form">
           <label>训练阶段 <select id="labTrainStage">
@@ -1334,7 +1482,7 @@ python server.py
         </div>
       </div>
 
-      <h3>14.5.5 真实 Tokenizer 调用</h3>
+      <h3>14.5.6 真实 Tokenizer 调用</h3>
       <p>把任意文本送进 minimind 真实分词器（不是 Section 14.2 的模拟），返回真实 token 序列：</p>
       <div class="lab-tok-card">
         <div class="lab-tok-input">

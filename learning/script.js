@@ -1133,9 +1133,46 @@ async function labRefreshStatus() {
     } else {
       document.getElementById('labWeights').textContent = '⚠️ ../out/ 中没有 .pth 文件，先训一个吧！';
     }
+    // 同步刷新数据集面板
+    labRefreshDatasets();
   } catch (e) {
     LAB.backend = 'offline';
     labSetBadge('offline');
+  }
+}
+
+async function labRefreshDatasets() {
+  if (LAB.backend !== 'online') return;
+  const el = document.getElementById('labDatasets');
+  if (!el) return;
+  try {
+    const r = await fetch(LAB.apiBase + '/api/datasets');
+    const j = await r.json();
+    const ready = j.items.filter(i => i.exists).length;
+    const expected = j.items.filter(i => i.stage !== 'extra').length;
+    const stagesOK = j.available_stages.filter(s => s !== 'extra');
+    el.innerHTML = `
+      <div class="lab-ds-summary">
+        <div><strong>${ready}/${expected}</strong> 个预期文件就位 · 磁盘合计 <strong>${j.total_gb} GB</strong></div>
+        <div>当前可跑的阶段：${stagesOK.length ? stagesOK.map(s => `<span class="lab-ds-stage">${s}</span>`).join('') : '<em>暂无</em>'}</div>
+      </div>
+      <table class="lab-ds-table">
+        <thead><tr><th>文件</th><th>大小</th><th>用途</th><th>阶段</th><th>状态</th></tr></thead>
+        <tbody>
+          ${j.items.map(it => `
+            <tr class="${it.exists ? '' : 'missing'}">
+              <td><code>${it.name}</code></td>
+              <td>${it.exists ? it.size_mb.toFixed(0) + ' MB' : '—'}</td>
+              <td>${it.use}</td>
+              <td><span class="lab-ds-stage">${it.stage}</span></td>
+              <td>${it.exists ? '<span class="ok">✅ 已下载</span>' : '<span class="bad">❌ 缺失</span>'}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  } catch (e) {
+    el.innerHTML = `<em style="color:var(--bad)">读取失败：${e.message}</em>`;
   }
 }
 

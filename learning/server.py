@@ -68,6 +68,59 @@ def health():
     return jsonify({"ok": True, "version": "1.0"})
 
 
+# 项目用到的数据集清单（与 trainer/*.py 默认 --data_path 对应）
+EXPECTED_DATASETS = [
+    {"name": "pretrain_hq.jsonl",    "use": "预训练",        "stage": "pretrain"},
+    {"name": "tokenizer_train.jsonl","use": "分词器训练",    "stage": "tokenizer"},
+    {"name": "sft_mini_512.jsonl",   "use": "SFT 入门",      "stage": "sft"},
+    {"name": "sft_512.jsonl",        "use": "SFT 标准",      "stage": "sft"},
+    {"name": "sft_1024.jsonl",       "use": "SFT 长上下文",  "stage": "sft"},
+    {"name": "sft_2048.jsonl",       "use": "SFT 超长",      "stage": "sft"},
+    {"name": "dpo.jsonl",            "use": "DPO 偏好对齐",  "stage": "dpo"},
+    {"name": "r1_mix_1024.jsonl",    "use": "R1 推理蒸馏",   "stage": "reason"},
+    {"name": "rlaif-mini.jsonl",     "use": "PPO/GRPO/SPO",  "stage": "rlhf"},
+    {"name": "lora_medical.jsonl",   "use": "医疗 LoRA",     "stage": "lora"},
+    {"name": "lora_identity.jsonl",  "use": "人设 LoRA",     "stage": "lora"},
+]
+
+
+def _scan_datasets():
+    """扫描 dataset/ 目录，返回 EXPECTED + 额外发现的文件 + 是否就绪。"""
+    dataset_dir = ROOT / "dataset"
+    items = []
+    found_names = set()
+    if dataset_dir.exists():
+        for f in dataset_dir.iterdir():
+            if f.is_file() and f.suffix == ".jsonl":
+                found_names.add(f.name)
+    for spec in EXPECTED_DATASETS:
+        f = dataset_dir / spec["name"]
+        exists = f.exists()
+        size_mb = round(f.stat().st_size / 1024 / 1024, 2) if exists else None
+        items.append({**spec, "exists": exists, "size_mb": size_mb})
+    # 额外发现：用户下载了但不在预期清单的（比如 "sft_mini_512 (1).jsonl"）
+    expected_set = {s["name"] for s in EXPECTED_DATASETS}
+    for n in sorted(found_names - expected_set):
+        f = dataset_dir / n
+        items.append({
+            "name": n, "use": "（额外文件）", "stage": "extra",
+            "exists": True, "size_mb": round(f.stat().st_size / 1024 / 1024, 2)
+        })
+    return items
+
+
+@app.route("/api/datasets")
+def datasets():
+    """实时扫描 dataset/，返回每个数据集是否已下载、大小等。"""
+    items = _scan_datasets()
+    total_gb = round(sum(i.get("size_mb") or 0 for i in items) / 1024, 2)
+    return jsonify({
+        "items": items,
+        "total_gb": total_gb,
+        "available_stages": sorted({i["stage"] for i in items if i["exists"]}),
+    })
+
+
 @app.route("/api/status")
 def status():
     out_dir = ROOT / "out"
