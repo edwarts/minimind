@@ -25,6 +25,7 @@
     <a href="#moe" class="nav-link">MoE</a>
     <a href="#playground" class="nav-link">实验</a>
     <a href="#lab" class="nav-link">🧪 实验台</a>
+    <a href="#finance" class="nav-link">💹 金融</a>
     <a href="#commands" class="nav-link">命令</a>
     <a href="#glossary" class="nav-link">术语</a>
   </nav>
@@ -70,6 +71,7 @@
       <li><a href="#moe">🧪 13. MoE 专家混合</a></li>
       <li><a href="#playground">🎮 14. 互动实验室</a></li>
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
+      <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#glossary">📘 16. 术语表</a></li>
     </ul>
@@ -1534,7 +1536,21 @@ python server.py
         </div>
       </div>
 
-      <h3>14.5.6 真实 Tokenizer 调用</h3>
+      <h3>14.5.6 一键构建金融微调数据集</h3>
+      <p>调用 <code>learning/finance_dataset_builder.py</code>，从 Taihang-Trade / Memory Lake 拉数据 → 输出 <code>dataset/lora_finance.jsonl</code>。详细思路见 <a href="#finance">§14.7 金融数据微调</a>。</p>
+      <div class="lab-finance-card">
+        <div class="lab-form">
+          <label>最多样本数 <input type="number" id="labFinMax" value="2000" min="50" max="20000" style="width:100px"></label>
+          <label>回溯天数 <input type="number" id="labFinDays" value="90" min="1" max="365" style="width:80px"></label>
+          <label><input type="checkbox" id="labFinOffline"> 离线模式（不调用 Memory Lake API）</label>
+          <button id="labFinBuild" class="primary-btn">▶ 构建数据集</button>
+        </div>
+        <div class="lab-finance-out" id="labFinOut">
+          <em style="color:var(--text-dim)">点击"构建数据集"后，会在这里显示脚本的 stdout 和最终生成的 jsonl 路径。</em>
+        </div>
+      </div>
+
+      <h3>14.5.7 真实 Tokenizer 调用</h3>
       <p>把任意文本送进 minimind 真实分词器（不是 Section 14.2 的模拟），返回真实 token 序列：</p>
       <div class="lab-tok-card">
         <div class="lab-tok-input">
@@ -1548,6 +1564,270 @@ python server.py
         <strong>⚠️ 安全提示：</strong>实验台默认监听 <code>0.0.0.0:8765</code>，会让局域网其他人也能访问后端 API。
         本机使用是没问题的，但 <strong>不要把这个后端暴露到公网</strong> — 它能直接启动训练进程、占满 GPU。
         如果只想本机用，把 <code>server.py</code> 末尾的 <code>host="0.0.0.0"</code> 改成 <code>"127.0.0.1"</code>。
+      </div>
+    </section>
+
+    <!-- ============== Section 14.7: 金融数据微调（实战外延） ============== -->
+    <section id="finance" class="section">
+      <h2><span class="num">14.7</span> 💹 金融数据微调（实战外延）</h2>
+
+      <p>到这里你已经掌握了 minimind 的全部训练范式。下面这个章节是 <strong>面向你自己的实际数据</strong> 的实战外延 ——
+        用本机 <code>Taihang-Trade</code> / <code>Taihang-alphalake</code> 项目里已经积累的金融数据，给 minimind 训一个
+        "领域 LoRA"。<strong>不强求效果</strong>（26M 模型很小，加上量化金融问题很难），目的是
+        <em>把数据 pipeline 跑通，理解领域微调思路</em>。</p>
+
+      <h3>14.7.1 你已经有的金融数据资产</h3>
+      <p>扫描你机器的真实结果：</p>
+      <table class="data-table">
+        <thead><tr><th>路径</th><th>内容</th><th>大小</th><th>怎么用</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>C:\code-base\Taihang-Trade\examples\memory_lake_api_server.py</code></td>
+            <td>Flask Memory Lake API（默认 port 5000）</td>
+            <td>—</td>
+            <td>提供实时 OHLC / 指标 / LLMSmart 信号 / 训练数据导出</td>
+          </tr>
+          <tr>
+            <td><code>Taihang-Trade\data\llm_training\training_data_*.jsonl</code></td>
+            <td>LLMSmart 历史 prompt（深度市场分析报告 + features）</td>
+            <td>本机 2 个文件，100 行/文件</td>
+            <td>作为 SFT 的"输入分布"，让小模型学会读这种 prompt</td>
+          </tr>
+          <tr>
+            <td><code>Taihang-Trade\data\llm_training\trade_outcomes_*.jsonl</code></td>
+            <td><code>export_training_data()</code> 输出 — instruction/input/output</td>
+            <td>—（暂无，需启动 memory_lake 后导出）</td>
+            <td>真实交易复盘，作为反馈训练数据</td>
+          </tr>
+          <tr>
+            <td><code>Taihang-Trade\data\ohlcv\</code></td>
+            <td>历史 OHLC parquet</td>
+            <td>多个文件</td>
+            <td>可以二次生成"分析 K 线" 类样本</td>
+          </tr>
+          <tr>
+            <td><code>Taihang-Trade\logs\fxcm_trading.log</code></td>
+            <td>FXCM 实盘交易日志（含 LLMSmart 决策痕迹）</td>
+            <td>~80 KB</td>
+            <td>抽出 LLM 决策 + 后续行情，构造反馈样本</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>14.7.2 数据流设计</h3>
+      <p>用一张图说清楚整个 pipeline：</p>
+      <pre class="tree"><code>┌────────────────────────────────────────────────────────────────────────────┐
+│ <span class="tree-key">数据源</span>                                                                    │
+│                                                                            │
+│  Memory Lake API (port 5000)                          本地文件             │
+│  ┌─────────────────────────────┐                  ┌──────────────────┐     │
+│  │ /api/trading/performance/   │                  │ training_data_*  │     │
+│  │   export-training           │  ────┐    ┌──── │ .jsonl           │     │
+│  │                             │      │    │      │ (LLMSmart 历史)  │     │
+│  │ /api/indicators/latest/X    │      │    │      │                  │     │
+│  │ /api/signals/trading_signal │      │    │      │ trade_outcomes_* │     │
+│  └─────────────────────────────┘      │    │      │ .jsonl           │     │
+│                                       │    │      │ (真实交易反馈)   │     │
+│                                       │    │      └──────────────────┘     │
+└───────────────────────────────────────┼────┼────────────────────────────────┘
+                                        │    │
+                                        ▼    ▼
+            ┌───────────────────────────────────────────────────┐
+            │ <span class="tree-key">learning/finance_dataset_builder.py</span>                │
+            │                                                   │
+            │  type A — "请分析 AAPL"        → 深度市场分析报告 │
+            │  type B — "BUY 还是 SELL?"     → 信号 + 理由      │
+            │  type C — "X 条件下 Y 单结果?" → PROFITABLE/LOSS  │
+            │  type D — "概括这根 K 线"      → 一句话总结       │
+            └───────────────────────────────────────────────────┘
+                                        │
+                                        ▼
+            ┌───────────────────────────────────────────────────┐
+            │ dataset/<span class="tree-key">lora_finance.jsonl</span>  (ChatML 格式)         │
+            └───────────────────────────────────────────────────┘
+                                        │
+                                        ▼
+            ┌───────────────────────────────────────────────────┐
+            │ trainer/train_lora.py \                           │
+            │   --data_path ../dataset/lora_finance.jsonl \     │
+            │   --lora_name lora_finance \                      │
+            │   --from_weight full_sft                          │
+            └───────────────────────────────────────────────────┘
+                                        │
+                                        ▼
+            ┌───────────────────────────────────────────────────┐
+            │ out/lora/lora_finance_512.pth   (~1.5 MB LoRA)    │
+            │                                                   │
+            │ python eval_llm.py --weight full_sft \            │
+            │     --lora_weight lora_finance                    │
+            └───────────────────────────────────────────────────┘</code></pre>
+
+      <h3>14.7.3 真实数据样例（已抽自你本机）</h3>
+      <p>从 <code>Taihang-Trade/data/llm_training/training_data_20260129.jsonl</code> 的第 1 行抽出来的真实样本：</p>
+      <pre><code class="language-json">{
+  "symbol": "AAPL",
+  "timestamp": "2026-01-29T09:36:00",
+  "description": "### 深度市场分析报告 (AAPL | 2026-01-29 09:36:00)\n\n**1. 价格行为与结构**\n- 现价: 257.80 (O:257.80 H:257.80 L:257.80)\n- SuperTrend: 当前处于 **多头** 区域 (支撑/阻力位: 257.41)\n- 熵值 (Entropy): 1.95 -> 市场有序(趋势中)\n\n**2. 高阶波动率**\n- Garman-Klass Vol: 0.0000% (极度压缩)\n- ATR (14): 0.13\n\n**3. 订单流与微观结构**\n- OFI: 0\n- VPIN: 0.00\n- Kyle's Lambda: 0.000000\n\n**4. 传统技术指标**\n- RSI(14): 54.2 (中性)\n- MACD: Histogram 0.020 (看涨动能)\n- VWAP: 257.76 (当前偏差: 0.01%)",
+  "features": {
+    "close": 257.8, "open": 257.8, "high": 257.8, "low": 257.8, "volume": 3.0,
+    "rsi": 54.24, "macd_hist": 0.0196, "atr": 0.129, "vwap": 257.76,
+    "entropy": 1.95, "vpin": 0.0, "ofi": 0.0
+  },
+  "metadata": {"source": "memory_lake", "timeframe": "1min"}
+}</code></pre>
+
+      <p><code>finance_dataset_builder.py</code> 把这条数据按 <strong>4 种 schema</strong> 转成 minimind 能吃的 ChatML：</p>
+
+      <div class="finance-samples">
+        <div class="finance-sample-card">
+          <div class="finance-sample-tag tag-A">A 型 · 市场分析问答</div>
+          <pre><code class="language-json">{
+  "conversations": [
+    {
+      "role": "user",
+      "content": "请分析 AAPL 的市场状况。当前关键指标:\n- 现价: 257.8\n- RSI(14): 54.2\n- MACD Histogram: 0.020\n- ATR: 0.13\n- VWAP: 257.76"
+    },
+    {
+      "role": "assistant",
+      "content": "### 深度市场分析报告 (AAPL | 2026-01-29 09:36:00)\n\n**1. 价格行为与结构**\n- 现价: 257.80 ...\n[完整分析报告]"
+    }
+  ]
+}</code></pre>
+          <p class="finance-sample-note">用 <strong>features 摘要</strong> 当 user prompt，<strong>完整 description</strong> 当 assistant output 。模型学会"看到指标 → 写出结构化分析"。</p>
+        </div>
+
+        <div class="finance-sample-card">
+          <div class="finance-sample-tag tag-B">B 型 · 信号预测</div>
+          <pre><code class="language-json">{
+  "conversations": [
+    {"role": "user", "content": "基于以下 AAPL 的指标快照, 应该 BUY、SELL 还是 HOLD?\nRSI=54.2, MACD Hist=+0.020, ATR=0.13, VWAP=257.76, Close=257.80"},
+    {"role": "assistant", "content": "信号: BUY\n\n理由: MACD Histogram +0.020 为正显示多头动能。"}
+  ]
+}</code></pre>
+          <p class="finance-sample-note">⚠️ 启发式标签仅用于教学。<strong>真实生产中应该把 LLMSmart 的实际决策作为标签</strong>（在 <code>fxcm_trading.log</code> 里有完整决策痕迹）。</p>
+        </div>
+
+        <div class="finance-sample-card">
+          <div class="finance-sample-tag tag-C">C 型 · 结果反馈（最有价值）</div>
+          <pre><code class="language-json">{
+  "conversations": [
+    {
+      "role": "user",
+      "content": "Analyze this trade setup and predict whether it will be profitable.\n\nSymbol: AAPL | Strategy: LLMSmart | Side: BUY | Confidence: 0.65 | Entry Price: 257.80 | Stop Loss: 256.50 | Take Profit: 259.50 | Session: regular | Time: 2026-01-29 09:36:00"
+    },
+    {
+      "role": "assistant",
+      "content": "PROFITABLE | P&L: +$45.30 | Holding: 32 min | Exit: 259.50 | The LLMSmart signal at 0.65 confidence was profitable."
+    }
+  ]
+}</code></pre>
+          <p class="finance-sample-note">直接来自 <code>live_trade_tracker.export_training_data()</code>。<strong>这是真正的 RLHF 风格反馈数据</strong> —— 模型学的不是"该不该 BUY"，而是"在某个 confidence + 上下文下，结果会怎样"。</p>
+        </div>
+
+        <div class="finance-sample-card">
+          <div class="finance-sample-tag tag-D">D 型 · K 线总结</div>
+          <pre><code class="language-json">{
+  "conversations": [
+    {"role": "user", "content": "用一句话概括 AAPL 这根 K 线: 开257.8 高257.8 低257.8 收257.8"},
+    {"role": "assistant", "content": "AAPL 横盘 0.00%, 振幅 0.00%。"}
+  ]
+}</code></pre>
+          <p class="finance-sample-note">最轻量的样本。用于灌输"金融时序数据的语言习惯"。</p>
+        </div>
+      </div>
+
+      <h3>14.7.4 一键运行</h3>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 构建数据集（任选其一）</div>
+        <pre><code class="language-bash">conda activate learn-llm
+cd learning
+
+# 方式 A: Memory Lake API 在线时（推荐 — 拿到真实交易反馈）
+# 先启动 Taihang-Trade 的 memory_lake_main.py，让 API 监听 :5000
+python finance_dataset_builder.py
+
+# 方式 B: 仅用本机 jsonl 文件（API 没启动也能跑）
+python finance_dataset_builder.py --offline
+
+# 限制样本数 / 自定义输出路径
+python finance_dataset_builder.py --max 1000 --output ../dataset/lora_finance.jsonl</code></pre>
+      </div>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 训练 LoRA</div>
+        <pre><code class="language-bash">cd ../trainer
+python train_lora.py \
+    --data_path ../dataset/lora_finance.jsonl \
+    --lora_name lora_finance \
+    --from_weight full_sft \
+    --epochs 50 --batch_size 16 --learning_rate 1e-4
+
+# 输出: ../out/lora/lora_finance_512.pth (~1.5 MB)</code></pre>
+      </div>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 试问几个金融问题</div>
+        <pre><code class="language-bash">cd ..
+python eval_llm.py --weight full_sft --lora_weight lora_finance
+
+# 试试:
+#   👶: 请分析 NVDA 当前的市场状况，RSI 68，MACD Hist -0.15
+#   👶: 在 RSI=72、VWAP 偏离 +1.5% 时下 SELL 单，可能的结果是?</code></pre>
+      </div>
+
+      <h3>14.7.5 思路扩展（往后能怎么玩）</h3>
+
+      <div class="finance-ideas">
+        <div class="finance-idea">
+          <div class="finance-idea-num">1</div>
+          <div>
+            <h4>用 DPO 让模型学会"避坑"</h4>
+            <p>把 <strong>所有亏损的 LLMSmart 决策作为 rejected</strong>，盈利的作为 chosen，构造 DPO 数据集。
+              理论上模型能学会"在哪些组合下不要轻易开仓"。</p>
+          </div>
+        </div>
+        <div class="finance-idea">
+          <div class="finance-idea-num">2</div>
+          <div>
+            <h4>R1 风格推理</h4>
+            <p>把"分析 → 决策"过程包成 <code>&lt;think&gt;...&lt;/think&gt;&lt;answer&gt;BUY&lt;/answer&gt;</code>，
+              用 train_distill_reason.py 训。让小模型显式输出"为什么"。</p>
+          </div>
+        </div>
+        <div class="finance-idea">
+          <div class="finance-idea-num">3</div>
+          <div>
+            <h4>GRPO/PPO 用真实回测当 reward</h4>
+            <p>把 LLMSmart 输出的信号丢回 <strong>backtester</strong>，把 <em>实际 PnL</em> 作为 reward。
+              让强化学习直接对齐"赚钱目标"，而不是中间代理指标。</p>
+          </div>
+        </div>
+        <div class="finance-idea">
+          <div class="finance-idea-num">4</div>
+          <div>
+            <h4>多 symbol 多 timeframe 联训</h4>
+            <p>把 <code>training_data_*.jsonl</code> 里的所有品种（AAPL/MSFT/GOOGL/NVDA...）按时间窗口拼成多轮对话，
+              训出能在"多 symbol 视角"下推理的小助手。</p>
+          </div>
+        </div>
+        <div class="finance-idea">
+          <div class="finance-idea-num">5</div>
+          <div>
+            <h4>作为 Taihang-alphalake 的本地查询模型</h4>
+            <p>这台 26M LoRA 可以塞到 <code>alphalake</code> 的 <code>llm_gateway</code> 做"快速第一遍"，
+              复杂问题再交给 DeepSeek 70B 老师模型。<strong>低延迟 + 离线可用</strong>。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <strong>🧪 关于效果的诚实说明：</strong>
+        <ul class="bullets">
+          <li>26M 模型在金融问题上很难"真的好用" —— 它能学会输出格式（说人话、给指标解释），但 <em>预测准确性</em> 别期望太高。</li>
+          <li>真正的领域 LLM 一般至少 1.5B+ 起步，所以这个练习的价值是 <strong>跑通 pipeline、理解数据形态</strong>，而不是部署到生产。</li>
+          <li>等你把整条数据流跑通后，<strong>把 LoRA 移植到 Qwen 2.5-1.5B / 3B 是非常自然的下一步</strong> —— 同样的 jsonl，可以直接给更大的模型用。</li>
+        </ul>
       </div>
     </section>
 

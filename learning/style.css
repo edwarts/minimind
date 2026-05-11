@@ -1691,6 +1691,95 @@ kbd {
   font-size: 10px;
 }
 
+/* ===== Lab 金融构建面板 ===== */
+.lab-finance-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin: 12px 0;
+}
+.lab-finance-out {
+  margin-top: 12px;
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  min-height: 40px;
+  line-height: 1.6;
+}
+
+/* ===== 金融微调章节 ===== */
+.finance-samples {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 16px 0;
+}
+.finance-sample-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+}
+.finance-sample-card pre {
+  flex: 1;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.finance-sample-tag {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  align-self: flex-start;
+}
+.tag-A { background: rgba(99,102,241,.2);  color: #c7d2fe; }
+.tag-B { background: rgba(20,184,166,.2);  color: #99f6e4; }
+.tag-C { background: rgba(245,158,11,.2);  color: #fde68a; }
+.tag-D { background: rgba(236,72,153,.2);  color: #fbcfe8; }
+.finance-sample-note {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  margin: 4px 0 0;
+  line-height: 1.55;
+}
+
+.finance-ideas {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 16px 0;
+}
+.finance-idea {
+  display: flex;
+  gap: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 18px;
+  align-items: flex-start;
+}
+.finance-idea-num {
+  flex-shrink: 0;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--grad-1), var(--grad-2));
+  color: white;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700;
+  font-size: 14px;
+}
+.finance-idea h4 { margin: 0 0 4px; font-size: 15px; color: var(--accent); }
+.finance-idea p  { margin: 0; font-size: 13px; color: var(--text-dim); line-height: 1.6; }
+
+@media (max-width: 900px) {
+  .finance-samples { grid-template-columns: 1fr; }
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

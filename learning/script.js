@@ -1210,6 +1210,51 @@ function labBindUI() {
 
   // Tokenizer
   document.getElementById('labTokBtn')?.addEventListener('click', labTokenize);
+
+  // Finance dataset builder
+  document.getElementById('labFinBuild')?.addEventListener('click', labFinanceBuild);
+}
+
+async function labFinanceBuild() {
+  const out = document.getElementById('labFinOut');
+  const btn = document.getElementById('labFinBuild');
+  if (LAB.backend !== 'online') {
+    out.innerHTML = '<span style="color:var(--hl)">🟡 后端离线，无法触发脚本。</span><br>' +
+      '可以手动跑：<code>conda activate learn-llm && cd learning && python finance_dataset_builder.py --offline</code>';
+    return;
+  }
+  const body = {
+    max: +document.getElementById('labFinMax').value,
+    days: +document.getElementById('labFinDays').value,
+    offline: document.getElementById('labFinOffline').checked,
+  };
+  btn.disabled = true;
+  btn.textContent = '⏳ 构建中...';
+  out.innerHTML = '<span style="color:var(--accent)">⏳ 正在调用 finance_dataset_builder.py …</span>';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/finance/build', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    if (j.ok) {
+      out.innerHTML = `
+        <div style="color:var(--good);margin-bottom:8px">✅ 构建完成 · 文件写入 <code>${j.output_file}</code></div>
+        <pre style="background:#000;color:#d0e1ff;padding:10px;border-radius:6px;font-size:11.5px;max-height:300px;overflow-y:auto">${escapeHtml(j.stdout)}</pre>
+        <div style="margin-top:8px;font-size:13px;color:var(--text-dim)">下一步：去 <a href="#lab">14.5.5 训练面板</a>，选 <code>lora</code> 阶段、参数填 <code>--data_path ../dataset/lora_finance.jsonl --lora_name lora_finance --from_weight full_sft --epochs 50 --learning_rate 1e-4</code></div>
+      `;
+    } else {
+      out.innerHTML = `
+        <div style="color:var(--bad)">❌ 失败 (returncode=${j.returncode ?? '?'})</div>
+        <pre style="background:#000;color:#ffaaaa;padding:10px;border-radius:6px;font-size:11.5px;max-height:200px;overflow-y:auto">${escapeHtml(j.stderr || j.error || '')}</pre>
+      `;
+    }
+  } catch (e) {
+    out.innerHTML = `<span style="color:var(--bad)">❌ 网络错误：${e.message}</span>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶ 构建数据集';
+  }
 }
 
 function bindRange(rangeId, valId) {

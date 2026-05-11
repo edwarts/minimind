@@ -118,12 +118,39 @@ pip install -r ../requirements.txt
 
 ```
 learning/
-├─ index.html      主教程页面（包含所有内容和章节）
-├─ style.css       样式表（深/浅色主题）
-├─ script.js       交互逻辑（KaTeX/highlight.js/演示动画/实验台前端）
-├─ server.py       ⭐ 实时实验台 Flask 后端（chat/train/status API）
-└─ README.md       本说明
+├─ index.html                    主教程页面（包含所有章节）
+├─ style.css                     样式表（深/浅色主题）
+├─ script.js                     交互逻辑（演示动画/实验台前端）
+├─ server.py                     ⭐ 实时实验台 Flask 后端
+├─ finance_dataset_builder.py    💹 金融数据微调脚本（§14.7 配套）
+└─ README.md                     本说明
 ```
+
+## 💹 金融数据微调（§14.7 配套脚本）
+
+如果你也在用 `Taihang-Trade` / `Taihang-alphalake`，可以把这两个项目积累的真实数据
+转成 minimind 能吃的 ChatML：
+
+```bash
+conda activate learn-llm
+cd learning
+
+# Memory Lake API 在线时（默认从 localhost:5000 拉交易反馈数据）
+python finance_dataset_builder.py
+
+# 离线模式（仅用本机 jsonl 文件）
+python finance_dataset_builder.py --offline
+
+# 然后训练 LoRA
+cd ../trainer
+python train_lora.py \
+    --data_path ../dataset/lora_finance.jsonl \
+    --lora_name lora_finance \
+    --from_weight full_sft \
+    --epochs 50 --batch_size 16 --learning_rate 1e-4
+```
+
+实验台的 14.5.6 模块也提供"一键构建"按钮。
 
 ## 🛡️ 安全提示
 

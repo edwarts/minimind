@@ -420,6 +420,43 @@ def train_stream():
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.route("/api/finance/build", methods=["POST"])
+def finance_build():
+    """调用 finance_dataset_builder.py 构建金融微调数据集。"""
+    body = request.get_json(force=True, silent=True) or {}
+    offline = bool(body.get("offline", False))
+    max_n = int(body.get("max", 2000))
+    days = int(body.get("days", 90))
+    api_url = body.get("api", "http://localhost:5000")
+    output = body.get("output", str(ROOT / "dataset" / "lora_finance.jsonl"))
+
+    script = Path(__file__).resolve().parent / "finance_dataset_builder.py"
+    if not script.exists():
+        return jsonify({"ok": False, "error": "finance_dataset_builder.py 不存在"}), 500
+
+    cmd = [sys.executable, "-u", str(script),
+           "--max", str(max_n), "--days", str(days),
+           "--api", api_url, "--output", output]
+    if offline:
+        cmd.append("--offline")
+
+    try:
+        # 同步运行（通常几秒内完成）
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        return jsonify({
+            "ok": result.returncode == 0,
+            "cmd": " ".join(cmd),
+            "returncode": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "output_file": output,
+        })
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "构建超时 (>180s)"}), 500
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
 @app.route("/api/train/stop", methods=["POST"])
 def train_stop():
     with APP_STATE["train_lock"]:
