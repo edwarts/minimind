@@ -1397,8 +1397,10 @@ kbd {
 }
 .lab-ds-table tr.missing td { background: rgba(239,68,68,.04); }
 .lab-ds-table tr.missing code { color: var(--text-dim); }
-.lab-ds-table .ok  { color: var(--good); }
-.lab-ds-table .bad { color: var(--bad); }
+.lab-ds-table tr.has-warn td { background: rgba(245,158,11,.06); }
+.lab-ds-table .ok   { color: var(--good); }
+.lab-ds-table .bad  { color: var(--bad); }
+.lab-ds-table .warn { color: var(--hl); font-size: 12px; }
 
 /* ===== 实时实验台 (Lab) ===== */
 .lab-pill {

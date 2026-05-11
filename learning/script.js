@@ -1160,12 +1160,14 @@ async function labRefreshDatasets() {
         <thead><tr><th>文件</th><th>大小</th><th>用途</th><th>阶段</th><th>状态</th></tr></thead>
         <tbody>
           ${j.items.map(it => `
-            <tr class="${it.exists ? '' : 'missing'}">
+            <tr class="${it.exists ? (it.warn ? 'has-warn' : '') : 'missing'}">
               <td><code>${it.name}</code></td>
               <td>${it.exists ? it.size_mb.toFixed(0) + ' MB' : '—'}</td>
               <td>${it.use}</td>
               <td><span class="lab-ds-stage">${it.stage}</span></td>
-              <td>${it.exists ? '<span class="ok">✅ 已下载</span>' : '<span class="bad">❌ 缺失</span>'}</td>
+              <td>${it.exists
+                  ? (it.warn ? `<span class="warn" title="${it.warn}">⚠️ ${it.warn}</span>` : '<span class="ok">✅ 已下载</span>')
+                  : '<span class="bad">❌ 缺失</span>'}</td>
             </tr>
           `).join('')}
         </tbody>

@@ -69,6 +69,8 @@ def health():
 
 
 # 项目用到的数据集清单（与 trainer/*.py 默认 --data_path 对应）
+# 注意 "aliases" 字段：HuggingFace 上的实际文件名可能与训练脚本默认名不同，
+# 比如 rlaif.jsonl (HF) ↔ rlaif-mini.jsonl (script default)
 EXPECTED_DATASETS = [
     {"name": "pretrain_hq.jsonl",    "use": "预训练",        "stage": "pretrain"},
     {"name": "tokenizer_train.jsonl","use": "分词器训练",    "stage": "tokenizer"},
@@ -78,14 +80,17 @@ EXPECTED_DATASETS = [
     {"name": "sft_2048.jsonl",       "use": "SFT 超长",      "stage": "sft"},
     {"name": "dpo.jsonl",            "use": "DPO 偏好对齐",  "stage": "dpo"},
     {"name": "r1_mix_1024.jsonl",    "use": "R1 推理蒸馏",   "stage": "reason"},
-    {"name": "rlaif-mini.jsonl",     "use": "PPO/GRPO/SPO",  "stage": "rlhf"},
+    {"name": "rlaif-mini.jsonl",     "use": "PPO/GRPO/SPO (HF 上叫 rlaif.jsonl，需改名)",
+                                     "stage": "rlhf",        "aliases": ["rlaif.jsonl"]},
     {"name": "lora_medical.jsonl",   "use": "医疗 LoRA",     "stage": "lora"},
     {"name": "lora_identity.jsonl",  "use": "人设 LoRA",     "stage": "lora"},
 ]
 
 
 def _scan_datasets():
-    """扫描 dataset/ 目录，返回 EXPECTED + 额外发现的文件 + 是否就绪。"""
+    """扫描 dataset/ 目录，返回 EXPECTED + 额外发现的文件 + 是否就绪。
+    aliases 允许把 rlaif.jsonl 算作 rlaif-mini.jsonl 已下载（用 warn 提示需要改名）。
+    """
     dataset_dir = ROOT / "dataset"
     items = []
     found_names = set()
@@ -93,18 +98,31 @@ def _scan_datasets():
         for f in dataset_dir.iterdir():
             if f.is_file() and f.suffix == ".jsonl":
                 found_names.add(f.name)
+    consumed_aliases = set()
     for spec in EXPECTED_DATASETS:
         f = dataset_dir / spec["name"]
         exists = f.exists()
+        warn = None
         size_mb = round(f.stat().st_size / 1024 / 1024, 2) if exists else None
-        items.append({**spec, "exists": exists, "size_mb": size_mb})
+        # 如果主文件不存在，检查别名
+        if not exists:
+            for alias in spec.get("aliases", []):
+                af = dataset_dir / alias
+                if af.exists():
+                    exists = True
+                    size_mb = round(af.stat().st_size / 1024 / 1024, 2)
+                    warn = f"⚠️ 发现 {alias}，但训练脚本期望文件名是 {spec['name']}，请改名"
+                    consumed_aliases.add(alias)
+                    break
+        items.append({**spec, "exists": exists, "size_mb": size_mb, "warn": warn})
     # 额外发现：用户下载了但不在预期清单的（比如 "sft_mini_512 (1).jsonl"）
     expected_set = {s["name"] for s in EXPECTED_DATASETS}
-    for n in sorted(found_names - expected_set):
+    for n in sorted(found_names - expected_set - consumed_aliases):
         f = dataset_dir / n
         items.append({
             "name": n, "use": "（额外文件）", "stage": "extra",
-            "exists": True, "size_mb": round(f.stat().st_size / 1024 / 1024, 2)
+            "exists": True, "size_mb": round(f.stat().st_size / 1024 / 1024, 2),
+            "warn": None
         })
     return items
 

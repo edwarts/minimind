@@ -187,32 +187,36 @@ pip install -r requirements.txt
             <td>R1 风格推理蒸馏（含 <code>&lt;think&gt;</code> 标签）</td>
             <td class="ok">✅ 已下载</td>
           </tr>
+          <tr>
+            <td><code>lora_medical.jsonl</code></td>
+            <td>34 MB</td>
+            <td>医疗领域 LoRA 微调</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
+          <tr>
+            <td><code>lora_identity.jsonl</code></td>
+            <td>23 KB</td>
+            <td>人设 LoRA 微调</td>
+            <td class="ok">✅ 已下载</td>
+          </tr>
           <tr class="missing-row">
             <td><code>dpo.jsonl</code></td>
-            <td>~0.9 GB</td>
+            <td>54 MB <small>(README 写错为 0.9 GB)</small></td>
             <td>DPO 偏好对齐（chosen/rejected 配对）</td>
             <td class="bad">❌ 未下载</td>
           </tr>
           <tr class="missing-row">
-            <td><code>rlaif-mini.jsonl</code></td>
-            <td>~10 MB</td>
-            <td>PPO/GRPO/SPO 强化学习提示数据</td>
-            <td class="bad">❌ 未下载</td>
-          </tr>
-          <tr class="missing-row">
-            <td><code>lora_medical.jsonl</code>, <code>lora_identity.jsonl</code></td>
-            <td>~1 MB</td>
-            <td>领域微调 LoRA</td>
+            <td><code>rlaif.jsonl</code> ➜ 改名 <code>rlaif-mini.jsonl</code></td>
+            <td>24 MB</td>
+            <td>PPO/GRPO/SPO 强化学习提示数据 ⚠️ <strong>HF 上叫 rlaif.jsonl</strong>，但训练脚本默认找 <code>rlaif-mini.jsonl</code>，下载后需改名</td>
             <td class="bad">❌ 未下载</td>
           </tr>
         </tbody>
       </table>
 
       <div class="callout">
-        <strong>📊 你手上的数据总量：约 27 GB</strong>，已经可以跑完<strong>预训练 + SFT + R1 推理蒸馏</strong>整条主线。
-        想做 DPO / RLHF / LoRA 领域微调，需要再去
-        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope 数据集</a>
-        下载缺失的 3 个文件（合计 ~1 GB）。
+        <strong>📊 你手上的数据总量：约 27 GB</strong>，已经可以跑完<strong>预训练 + SFT + R1 推理蒸馏 + LoRA 微调</strong>。
+        只差 DPO 和 RLHF 两个数据集（合计约 78 MB，下载链接见下方）。
       </div>
 
       <div class="callout warn">
@@ -220,7 +224,25 @@ pip install -r requirements.txt
         <pre style="margin:6px 0"><code class="language-bash">rm "dataset/sft_mini_512 (1).jsonl"</code></pre>
       </div>
 
-      <h3>2.3 项目目录结构</h3>
+      <h3>2.3 补齐 DPO 和 RLAIF 数据（一键命令）</h3>
+      <p>这两个文件都在 HuggingFace 数据集仓库 <a href="https://huggingface.co/datasets/jingyaogong/minimind_dataset/tree/main" target="_blank"><code>jingyaogong/minimind_dataset</code></a>。
+        <strong>关键坑：</strong>仓库里那个 RLAIF 文件名叫 <code>rlaif.jsonl</code>（没有 <code>-mini</code> 后缀），但
+        <code>train_ppo.py</code> / <code>train_grpo.py</code> / <code>train_spo.py</code> 三个脚本的默认参数都是
+        <code>--data_path ../dataset/rlaif-mini.jsonl</code>。所以下载后必须改名（或在训练时显式 <code>--data_path</code>）。</p>
+
+      <pre><code class="language-powershell">cd C:\code-base\minimind\dataset
+
+# ① 下载 dpo.jsonl (54 MB，README 上说的 0.9 GB 是旧版本)
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/dpo.jsonl" `
+                  -OutFile "dpo.jsonl"
+
+# ② 下载 rlaif，并把 OutFile 写成训练脚本期望的文件名
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/rlaif.jsonl" `
+                  -OutFile "rlaif-mini.jsonl"</code></pre>
+
+      <p class="cap">💡 ModelScope 镜像（国内速度可能更快）：<a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">datasets/gongjy/minimind_dataset/files</a>，下载后同样把 <code>rlaif.jsonl</code> 改成 <code>rlaif-mini.jsonl</code>。</p>
+
+      <h3>2.4 项目目录结构</h3>
       <pre class="tree"><code>minimind/
 ├─ <span class="tree-key">model/</span>
 │   ├─ model_minimind.py     <span class="tree-cm"># 模型主文件 (Config / RoPE / GQA / MoE / Block)</span>
@@ -250,7 +272,7 @@ pip install -r requirements.txt
         <strong>📌 路径约定：</strong> 所有训练脚本默认 <em>从 <code>trainer/</code> 目录下执行</em>，因此数据集路径会写成 <code>../dataset/xxx.jsonl</code>。
       </div>
 
-      <h3>2.4 硬件需求与训练时间（README 真实数据）</h3>
+      <h3>2.5 硬件需求与训练时间（README 真实数据）</h3>
       <p>下表来自 <a href="../README.md" target="_blank">官方 README</a>，<strong>都是单卡 RTX 3090 实测</strong>。3 块钱指云租用价格（约 ¥1.3/h）。</p>
       <table class="data-table perf-table">
         <thead>
@@ -291,7 +313,7 @@ pip install -r requirements.txt
         <strong>💸 一句话总结：</strong>用一张 3090，~3 块钱（云端时长费）就能从 0 训出一个 26M 的能聊天的 GPT。是真的人人都能上手的 LLM 项目。
       </div>
 
-      <h3>2.5 不同模型的 benchmark 表现（C-Eval / CMMLU 等）</h3>
+      <h3>2.6 不同模型的 benchmark 表现（C-Eval / CMMLU 等）</h3>
       <table class="data-table">
         <thead><tr><th>模型</th><th>参数</th><th>C-Eval</th><th>CMMLU</th><th>A-CLUE</th><th>TMMLU+</th></tr></thead>
         <tbody>
@@ -394,13 +416,36 @@ python eval_llm.py --weight full_sft
         <div class="walk-step optional">
           <div class="walk-num">+</div>
           <div class="walk-content">
-            <h4>缺失数据集补充下载（需要 DPO / RLHF / LoRA 时）</h4>
-            <pre><code class="language-bash"># 从 ModelScope 补 3 个文件到 ./dataset/
-# https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files
-#   dpo.jsonl              ~0.9 GB
-#   rlaif-mini.jsonl       ~10 MB
-#   lora_medical.jsonl     ~1 MB
-#   lora_identity.jsonl    ~1 MB</code></pre>
+            <h4>补齐 DPO 和 RLAIF 数据（让 RLHF 链路也能跑）</h4>
+            <pre><code class="language-powershell">cd C:\code-base\minimind\dataset
+
+# DPO (54 MB)
+Invoke-WebRequest `
+  -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/dpo.jsonl" `
+  -OutFile "dpo.jsonl"
+
+# RLAIF (24 MB) — 必须改名以匹配训练脚本默认参数
+Invoke-WebRequest `
+  -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/rlaif.jsonl" `
+  -OutFile "rlaif-mini.jsonl"</code></pre>
+            <p class="walk-note">💡 LoRA 数据集 (<code>lora_medical.jsonl</code> + <code>lora_identity.jsonl</code>) 你已经下载好了，可以直接训练。</p>
+          </div>
+        </div>
+
+        <div class="walk-step optional">
+          <div class="walk-num">+</div>
+          <div class="walk-content">
+            <h4>选做：领域 LoRA 微调（10 分钟，你已经有数据）</h4>
+            <pre><code class="language-bash">cd trainer
+python train_lora.py \
+    --data_path ../dataset/lora_medical.jsonl \
+    --lora_name lora_medical \
+    --from_weight full_sft \
+    --epochs 50 --batch_size 32 --learning_rate 1e-4
+# 输出：../out/lora/lora_medical_512.pth (~1.5 MB)
+
+# 推理时挂上：
+cd .. && python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
           </div>
         </div>
 
@@ -897,10 +942,11 @@ python train_full_sft.py \
       <h2><span class="num">08</span> 步骤④：LoRA 参数高效微调</h2>
       <p>LoRA 让你只训练 <strong>~1% 的参数</strong> 就能让模型适应新领域（医疗、客服、人设...）。它的数学非常优雅。</p>
 
-      <div class="callout warn">
-        <strong>📦 数据状态：</strong> 本机 <code>./dataset/lora_medical.jsonl</code> 和 <code>lora_identity.jsonl</code>
-        <span style="color:var(--bad)">❌ 还未下载</span>（合计仅 ~2 MB）。要跑 LoRA，去
-        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope</a> 下载。
+      <div class="callout note">
+        <strong>📦 数据状态：</strong> 本机
+        <code>./dataset/lora_medical.jsonl</code> <span style="color:var(--good)">✅ 已下载 (34 MB)</span>，
+        <code>lora_identity.jsonl</code> <span style="color:var(--good)">✅ 已下载 (23 KB)</span>。
+        可以直接开始训练。
       </div>
 
       <h3>8.1 LoRA 核心思想</h3>
@@ -1039,9 +1085,11 @@ loss = alpha * ce_loss + (1 - alpha) * distill_loss</code></pre>
       <p>DPO 是一种 <strong>不需要 RL 框架</strong> 就能让模型对齐人类偏好的算法。它把"提高好回答概率，降低坏回答概率"的目标直接转成一个简单的二分类损失。</p>
 
       <div class="callout warn">
-        <strong>📦 数据状态：</strong> 本机 <code>./dataset/dpo.jsonl</code> <span style="color:var(--bad)">❌ 还未下载</span>。如果想跑这一步，先去
-        <a href="https://www.modelscope.cn/datasets/gongjy/minimind_dataset/files" target="_blank">ModelScope 数据集</a>
-        下载 <code>dpo.jsonl</code>（约 0.9 GB）到 <code>./dataset/</code>。
+        <strong>📦 数据状态：</strong> 本机 <code>./dataset/dpo.jsonl</code> <span style="color:var(--bad)">❌ 还未下载</span>。
+        <strong>实际文件只有 54 MB</strong>（README 写的 0.9 GB 是旧版本数据）：
+        <pre style="margin:6px 0"><code class="language-powershell">cd C:\code-base\minimind\dataset
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/dpo.jsonl" -OutFile "dpo.jsonl"</code></pre>
+        或浏览器打开 <a href="https://huggingface.co/datasets/jingyaogong/minimind_dataset/blob/main/dpo.jsonl" target="_blank">HF 数据集页面</a> 手动下载。
       </div>
 
       <h3>10.1 真实数据格式</h3>
@@ -1151,6 +1199,10 @@ loss = (loss * loss_mask).sum() / loss_mask_sum</code></pre>
 
       <div class="callout warn">
         <strong>📦 数据状态：</strong> 本机 <code>./dataset/rlaif-mini.jsonl</code> <span style="color:var(--bad)">❌ 还未下载</span>。
+        <strong>关键坑：HuggingFace 仓库里文件名叫 <code>rlaif.jsonl</code>（没有 -mini 后缀），但训练脚本写死了找 <code>rlaif-mini.jsonl</code>。</strong>
+        下载时直接把 <code>OutFile</code> 改成训练脚本期望的名字：
+        <pre style="margin:6px 0"><code class="language-powershell">cd C:\code-base\minimind\dataset
+Invoke-WebRequest -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dataset/resolve/main/rlaif.jsonl" -OutFile "rlaif-mini.jsonl"</code></pre>
         此外还需要外部奖励模型 <code>internlm2-1_8b-reward</code>（约 7 GB），从
         <a href="https://huggingface.co/internlm/internlm2-1_8b-reward" target="_blank">HuggingFace</a> 或
         <a href="https://www.modelscope.cn/models/Shanghai_AI_Laboratory/internlm2-1_8b-reward" target="_blank">ModelScope</a>
