@@ -152,15 +152,61 @@ h = h + MLP_or_MoE(RMSNorm(h))            # FFN 子层</code></pre>
 function initArchDiagram() {
   const detailEl = document.getElementById('archDetail');
   if (!detailEl) return;
+
+  const showDetail = (el) => {
+    const key = el.getAttribute('data-detail');
+    if (!key || !ARCH_DETAILS[key]) return false;
+    detailEl.innerHTML = ARCH_DETAILS[key].body;
+    if (typeof hljs !== 'undefined') {
+      detailEl.querySelectorAll('pre code').forEach(c => hljs.highlightElement(c));
+    }
+    if (typeof renderMathInElement === 'function') {
+      try { renderMathInElement(detailEl, {
+        delimiters: [
+          { left: '\\[', right: '\\]', display: true },
+          { left: '\\(', right: '\\)', display: false }
+        ],
+        throwOnError: false
+      }); } catch (e) {}
+    }
+    // Visual highlight
+    document.querySelectorAll('.arch-block.is-active, .arch-mini.is-active')
+      .forEach(x => x.classList.remove('is-active'));
+    el.classList.add('is-active');
+    return true;
+  };
+
+  // Bind to elements that DO have data-detail
+  const interactive = document.querySelectorAll('[data-detail]');
+  interactive.forEach(el => {
+    el.style.cursor = 'pointer';
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showDetail(el);
+    });
+  });
+
+  // Fallback: clicking blocks WITHOUT data-detail tries the nearest ancestor
+  // that has one. If still nothing, show a helpful hint listing clickable items.
   document.querySelectorAll('.arch-block, .arch-mini').forEach(el => {
-    el.addEventListener('click', () => {
-      const key = el.getAttribute('data-detail');
-      if (key && ARCH_DETAILS[key]) {
-        detailEl.innerHTML = ARCH_DETAILS[key].body;
-        if (typeof hljs !== 'undefined') {
-          detailEl.querySelectorAll('pre code').forEach(c => hljs.highlightElement(c));
-        }
-      }
+    if (el.hasAttribute('data-detail')) return;
+    el.style.cursor = 'help';
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ancestor = el.parentElement?.closest('[data-detail]');
+      if (ancestor && showDetail(ancestor)) return;
+      detailEl.innerHTML = `
+        <h3>👈 这个模块暂无详细解释</h3>
+        <p>架构图中带链接行为的模块：</p>
+        <ul class="bullets">
+          <li><strong>Token Embedding</strong> — 把 token id 映射到向量</li>
+          <li><strong>Transformer Block</strong> — Pre-Norm + 残差结构</li>
+          <li><strong>GQA + RoPE 注意力</strong> — 多头注意力 + 旋转位置编码</li>
+          <li><strong>FeedForward / MoE</strong> — 前馈网络（含 MoE 切换）</li>
+          <li><strong>最终 RMSNorm</strong> — 整个模型出口前的归一化</li>
+        </ul>
+        <p style="color:var(--text-dim);font-size:13px">其他位置（输入/输出/残差/LM Head/中间的 RMSNorm 子项）只是流程标记，没有独立详解。</p>
+      `;
     });
   });
 }
