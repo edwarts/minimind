@@ -1,31 +1,35 @@
 <#
 .SYNOPSIS
-  把项目 venv 激活到当前 PowerShell 会话。
-  之后任何 python / pip 命令都自动走 .venv。
+  Activate the project venv into the current PowerShell session.
+  After this, `python` and `pip` use the venv automatically.
 
 .NOTES
-  ⚠️ 必须用 dot-source 调用，否则激活只在子进程生效：
-      . .\learning\activate.ps1     ← 正确（前面有一个点+空格）
-      .\learning\activate.ps1       ← 错误（激活会立刻丢失）
+  This script must be DOT-SOURCED, otherwise activation is lost when
+  the script exits:
+
+      . .\learning\activate.ps1     # CORRECT  (note the leading dot+space)
+      .\learning\activate.ps1       # WRONG    (activation evaporates)
 #>
 
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ProjectRoot = Resolve-Path (Join-Path $ScriptDir "..")
-$VenvPath = Join-Path $ProjectRoot ".venv"
+$ScriptDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ProjectRoot    = Resolve-Path (Join-Path $ScriptDir "..")
+$VenvPath       = Join-Path $ProjectRoot ".venv"
 $ActivateScript = Join-Path $VenvPath "Scripts\Activate.ps1"
 
 if (-not (Test-Path $ActivateScript)) {
-    Write-Host "❌ 找不到 venv: $VenvPath" -ForegroundColor Red
-    Write-Host "请先运行：.\learning\setup_env.ps1" -ForegroundColor Yellow
+    Write-Host "[ERR] venv not found at: $VenvPath" -ForegroundColor Red
+    Write-Host "Run the one-time installer first:" -ForegroundColor Yellow
+    Write-Host "    .\learning\setup_env.ps1" -ForegroundColor Yellow
     return
 }
 
-# Dot-source 检测：如果当前调用不是 dot-source，激活会丢失
+# Detect dot-source vs direct execution.
 if ($MyInvocation.InvocationName -ne ".") {
-    Write-Host "⚠️ 检测到你没有用 dot-source 调用。激活脚本必须这样跑：" -ForegroundColor Yellow
+    Write-Host "[WARN] You did NOT dot-source this script." -ForegroundColor Yellow
+    Write-Host "       Activation only survives if you call it like this:" -ForegroundColor Yellow
     Write-Host ""
     Write-Host "    . .\learning\activate.ps1" -ForegroundColor Cyan
-    Write-Host "    ↑ 注意前面这个点和空格" -ForegroundColor DarkGray
+    Write-Host "      ^ note the leading dot+space" -ForegroundColor DarkGray
     Write-Host ""
     return
 }
@@ -33,11 +37,11 @@ if ($MyInvocation.InvocationName -ne ".") {
 & $ActivateScript
 
 Write-Host ""
-Write-Host "✅ venv 已激活 (当前会话)" -ForegroundColor Green
-Write-Host "   现在可以直接用：" -ForegroundColor DarkGray
-Write-Host "     python eval_llm.py --weight full_sft" -ForegroundColor Yellow
-Write-Host "     cd trainer; python train_pretrain.py" -ForegroundColor Yellow
-Write-Host "     pip install xxx" -ForegroundColor Yellow
+Write-Host "[OK] venv activated in current session." -ForegroundColor Green
+Write-Host "     Commands now go through the venv:" -ForegroundColor DarkGray
+Write-Host "       python eval_llm.py --weight full_sft" -ForegroundColor Yellow
+Write-Host "       cd trainer; python train_pretrain.py" -ForegroundColor Yellow
+Write-Host "       pip install xxx" -ForegroundColor Yellow
 Write-Host ""
-Write-Host "   退出 venv: deactivate" -ForegroundColor DarkGray
+Write-Host "     Leave the venv with:  deactivate" -ForegroundColor DarkGray
 Write-Host ""

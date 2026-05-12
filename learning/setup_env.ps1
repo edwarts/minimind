@@ -1,46 +1,43 @@
 <#
 .SYNOPSIS
-  一次性建立 minimind 的 venv 环境，装好 requirements.txt 中全部依赖
-  (含正确版本的 PyTorch + CUDA wheel)。
+  One-time installer: creates a Python venv at <repo>/.venv and installs
+  all of minimind's requirements (including the correct CUDA build of PyTorch).
 
 .DESCRIPTION
-  本脚本会：
-    1. 检查 Python 版本 (>=3.10)
-    2. 在 <项目根>/.venv 创建虚拟环境
-    3. 升级 pip
-    4. 从 PyTorch 官方 CUDA 索引装 torch / torchvision (默认 cu121)
-    5. 装其余 requirements.txt
-    6. 显示如何手动激活 / 启动实验台
+  Steps:
+    1. Find a Python 3.10+ interpreter
+    2. Create the venv (default: <repo>/.venv)
+    3. Upgrade pip / setuptools / wheel
+    4. Install torch + torchvision from the PyTorch CUDA index (default cu121)
+    5. Install the rest of requirements.txt
+    6. Print a health check (torch.cuda info)
 
-  装好后无需重复运行。日常用 `.\start.ps1` 启动，或者
-  `. .\activate.ps1` 把环境激活到当前 shell。
+  After this runs, use start.ps1 to launch the lab, or dot-source
+  activate.ps1 to activate the venv into the current PowerShell session.
 
 .PARAMETER VenvPath
-  venv 目录。默认 <项目根>/.venv（建议保持默认）。
+  Path to create the venv in. Defaults to <repo>/.venv.
 
 .PARAMETER CudaVersion
-  PyTorch CUDA 版本: cu118 / cu121 / cu124 / cpu
-  默认 cu121 (兼容性最好，适用于 RTX 30/40 系)
-  如果你显卡驱动较新（>=550）可以用 cu124。
-  没有 NVIDIA 显卡选 cpu。
+  PyTorch CUDA wheel index: cpu / cu118 / cu121 / cu124. Default cu121.
 
 .PARAMETER Force
-  如果 venv 已存在，删除重建。
+  Delete and recreate the venv if it already exists.
 
 .PARAMETER PyExe
-  使用哪个 python 可执行文件。默认尝试 `py -3.10`、`py -3.11`、`python`。
+  Override the python executable. Default: auto-detect via `py -3.X`.
 
 .EXAMPLE
   .\setup_env.ps1
-  # 默认设置：项目根 .venv + cu121
+  # Default: <repo>/.venv with PyTorch CUDA 12.1
 
 .EXAMPLE
   .\setup_env.ps1 -CudaVersion cu124
-  # 用 CUDA 12.4 版 PyTorch
+  # PyTorch with CUDA 12.4
 
 .EXAMPLE
   .\setup_env.ps1 -CudaVersion cpu -Force
-  # 强制重建为纯 CPU 环境
+  # Force a rebuild as CPU-only
 #>
 
 [CmdletBinding()]
@@ -53,7 +50,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Resolve-Path (Join-Path $ScriptDir "..")
 
 if (-not $VenvPath) {
@@ -62,37 +59,40 @@ if (-not $VenvPath) {
 
 function Write-Step($msg) {
     Write-Host ""
-    Write-Host "──────────────────────────────────────────────────────────" -ForegroundColor DarkGray
-    Write-Host " ► $msg" -ForegroundColor Cyan
-    Write-Host "──────────────────────────────────────────────────────────" -ForegroundColor DarkGray
+    Write-Host "============================================================" -ForegroundColor DarkGray
+    Write-Host " >> $msg" -ForegroundColor Cyan
+    Write-Host "============================================================" -ForegroundColor DarkGray
 }
-function Write-Ok($msg)   { Write-Host "✅ $msg" -ForegroundColor Green }
-function Write-Warn($msg) { Write-Host "⚠️  $msg" -ForegroundColor Yellow }
-function Write-Err($msg)  { Write-Host "❌ $msg" -ForegroundColor Red }
+function Write-Ok($msg)   { Write-Host "[OK] $msg"   -ForegroundColor Green  }
+function Write-Warn($msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
+function Write-Err($msg)  { Write-Host "[ERR] $msg"  -ForegroundColor Red    }
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 1: 找一个可用的 Python
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 1/6 — 查找 Python 3.10+"
+# ----------------------------------------------------------------------------
+#  Step 1: locate a usable Python (3.10+)
+# ----------------------------------------------------------------------------
+Write-Step "Step 1/6 - Locating Python 3.10+"
 
 function Find-Python {
     if ($PyExe) {
         try {
             $v = & $PyExe --version 2>&1
-            if ($LASTEXITCODE -eq 0) { return $PyExe }
+            if ($LASTEXITCODE -eq 0) {
+                return @{ Exe = $PyExe; Args = @(); Version = $v }
+            }
         } catch {}
     }
-    # 试 launcher
     foreach ($cand in @("py -3.11", "py -3.10", "py -3.12", "py -3", "python3.11", "python3.10", "python")) {
         $parts = $cand -split ' '
-        $exe = $parts[0]; $rest = $parts | Select-Object -Skip 1
+        $exe = $parts[0]
+        $rest = @($parts | Select-Object -Skip 1)
         try {
             $v = & $exe @rest --version 2>&1
             if ($LASTEXITCODE -eq 0) {
                 if ($v -match "Python (\d+)\.(\d+)") {
-                    $maj = [int]$Matches[1]; $min = [int]$Matches[2]
+                    $maj = [int]$Matches[1]
+                    $min = [int]$Matches[2]
                     if ($maj -eq 3 -and $min -ge 10) {
-                        return @{ Exe = $exe; Args = $rest; Version = $v }
+                        return @{ Exe = $exe; Args = $rest; Version = $v.ToString().Trim() }
                     }
                 }
             }
@@ -103,81 +103,81 @@ function Find-Python {
 
 $py = Find-Python
 if ($null -eq $py) {
-    Write-Err "找不到可用的 Python 3.10+。请先到 https://www.python.org/downloads/ 安装"
+    Write-Err "No Python 3.10+ found. Install from https://www.python.org/downloads/"
     exit 1
 }
-Write-Ok "发现 $($py.Version)  ($($py.Exe) $($py.Args -join ' '))"
+$pyArgsString = ($py.Args -join ' ')
+Write-Ok "Found $($py.Version)  (using: $($py.Exe) $pyArgsString)"
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 2: 创建 venv
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 2/6 — 创建 venv at $VenvPath"
+# ----------------------------------------------------------------------------
+#  Step 2: create the venv
+# ----------------------------------------------------------------------------
+Write-Step "Step 2/6 - Creating venv at $VenvPath"
 
 if (Test-Path $VenvPath) {
     if ($Force) {
-        Write-Warn "删除已有 venv (--Force)"
+        Write-Warn "Removing existing venv (-Force given)"
         Remove-Item -Recurse -Force $VenvPath
     } else {
-        Write-Warn "venv 已存在。跳过创建。如需重建请加 -Force"
+        Write-Warn "venv already exists. Skipping create. Use -Force to rebuild."
     }
 }
 
 if (-not (Test-Path $VenvPath)) {
     & $py.Exe @($py.Args) -m venv $VenvPath
     if ($LASTEXITCODE -ne 0) {
-        Write-Err "创建 venv 失败"
+        Write-Err "Failed to create venv"
         exit 1
     }
-    Write-Ok "venv 创建完成"
+    Write-Ok "venv created"
 }
 
 $VenvPython = Join-Path $VenvPath "Scripts\python.exe"
 if (-not (Test-Path $VenvPython)) {
-    Write-Err "venv 中找不到 python.exe: $VenvPython"
+    Write-Err "python.exe not found in venv: $VenvPython"
     exit 1
 }
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 3: 升级 pip & 装基础工具
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 3/6 — 升级 pip + setuptools + wheel"
+# ----------------------------------------------------------------------------
+#  Step 3: upgrade pip and base tooling
+# ----------------------------------------------------------------------------
+Write-Step "Step 3/6 - Upgrading pip + setuptools + wheel"
 
 & $VenvPython -m pip install --upgrade pip setuptools wheel
-if ($LASTEXITCODE -ne 0) { Write-Err "pip 升级失败"; exit 1 }
-Write-Ok "pip 工具链就绪"
+if ($LASTEXITCODE -ne 0) { Write-Err "pip upgrade failed"; exit 1 }
+Write-Ok "pip toolchain ready"
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 4: 装 PyTorch (从指定 CUDA 索引)
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 4/6 — 安装 PyTorch 2.6.0 ($CudaVersion)"
+# ----------------------------------------------------------------------------
+#  Step 4: install PyTorch from the right CUDA index
+# ----------------------------------------------------------------------------
+Write-Step "Step 4/6 - Installing PyTorch 2.6.0 ($CudaVersion)"
 
 if ($CudaVersion -eq "cpu") {
     $torchIndex = "https://download.pytorch.org/whl/cpu"
 } else {
     $torchIndex = "https://download.pytorch.org/whl/$CudaVersion"
 }
+Write-Host "  index: $torchIndex" -ForegroundColor DarkGray
 
-Write-Host "  索引: $torchIndex" -ForegroundColor DarkGray
-& $VenvPython -m pip install --index-url $torchIndex `
-    torch==2.6.0 torchvision==0.21.0
+& $VenvPython -m pip install --index-url $torchIndex torch==2.6.0 torchvision==0.21.0
 if ($LASTEXITCODE -ne 0) {
-    Write-Err "PyTorch 安装失败。换个 -CudaVersion 试试 (cu118 / cu121 / cu124 / cpu)"
+    Write-Err "PyTorch install failed. Try a different -CudaVersion (cu118/cu121/cu124/cpu)"
     exit 1
 }
-Write-Ok "PyTorch 安装完成"
+Write-Ok "PyTorch installed"
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 5: 装 requirements.txt 其余部分
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 5/6 — 安装 requirements.txt 其余依赖"
+# ----------------------------------------------------------------------------
+#  Step 5: install the rest of requirements.txt
+# ----------------------------------------------------------------------------
+Write-Step "Step 5/6 - Installing remaining requirements.txt"
 
 $ReqFile = Join-Path $ProjectRoot "requirements.txt"
 if (-not (Test-Path $ReqFile)) {
-    Write-Err "找不到 requirements.txt at $ReqFile"
+    Write-Err "requirements.txt not found at $ReqFile"
     exit 1
 }
 
-# 用临时 req 文件排除掉 torch / torchvision (已经从 CUDA 索引装好)
+# Strip torch / torchvision lines (already installed from the CUDA index)
 $TempReq = Join-Path $env:TEMP "minimind-req-no-torch.txt"
 Get-Content $ReqFile | Where-Object {
     $_ -notmatch "^(torch|torchvision)\s*=="
@@ -185,41 +185,43 @@ Get-Content $ReqFile | Where-Object {
 
 & $VenvPython -m pip install -r $TempReq
 if ($LASTEXITCODE -ne 0) {
-    Write-Err "依赖安装失败"
+    Write-Err "Dependency install failed"
     exit 1
 }
 Remove-Item $TempReq -ErrorAction SilentlyContinue
-Write-Ok "全部依赖安装完成"
+Write-Ok "All dependencies installed"
 
-# ────────────────────────────────────────────────────────────────────────────
-#  Step 6: 验证关键包 + GPU
-# ────────────────────────────────────────────────────────────────────────────
-Write-Step "Step 6/6 — 健康检查"
+# ----------------------------------------------------------------------------
+#  Step 6: health check
+# ----------------------------------------------------------------------------
+Write-Step "Step 6/6 - Health check"
 
 $check = @"
 import torch, transformers, flask
-print(f'torch        : {torch.__version__}')
-print(f'transformers : {transformers.__version__}')
-print(f'flask        : {flask.__version__}')
-print(f'CUDA 可用     : {torch.cuda.is_available()}')
+print('torch        :', torch.__version__)
+print('transformers :', transformers.__version__)
+print('flask        :', flask.__version__)
+print('CUDA OK      :', torch.cuda.is_available())
 if torch.cuda.is_available():
-    print(f'GPU          : {torch.cuda.get_device_name(0)}')
-    print(f'显存         : {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB')
+    print('GPU          :', torch.cuda.get_device_name(0))
+    print('VRAM (GB)    :', round(torch.cuda.get_device_properties(0).total_memory / 1024**3, 1))
 "@
 & $VenvPython -c $check
 
 Write-Host ""
-Write-Host "╔══════════════════════════════════════════════════════════╗" -ForegroundColor Green
-Write-Host "║  🎉 安装完成！                                          ║" -ForegroundColor Green
-Write-Host "╚══════════════════════════════════════════════════════════╝" -ForegroundColor Green
+Write-Host "============================================================" -ForegroundColor Green
+Write-Host "  DONE - environment is ready" -ForegroundColor Green
+Write-Host "============================================================" -ForegroundColor Green
 Write-Host ""
-Write-Host "▶ 启动实验台 (一行命令):"
+Write-Host "Launch the lab (one command):"
 Write-Host "    cd $ScriptDir; .\start.ps1" -ForegroundColor Yellow
 Write-Host ""
-Write-Host "▶ 手动激活到当前 PowerShell:"
-Write-Host "    & '$VenvPath\Scripts\Activate.ps1'" -ForegroundColor Yellow
+Write-Host "Activate the venv into the current PowerShell session:"
+$activateLine = "    `& '" + (Join-Path $VenvPath "Scripts\Activate.ps1") + "'"
+Write-Host $activateLine -ForegroundColor Yellow
+Write-Host "  (or dot-source learning\activate.ps1 for a friendlier wrapper)"
 Write-Host ""
-Write-Host "▶ 之后所有命令直接用 python (不用 conda):"
+Write-Host "After activation, all commands go through the venv (no conda):"
 Write-Host "    python eval_llm.py --weight full_sft"
 Write-Host "    cd trainer; python train_pretrain.py"
 Write-Host ""

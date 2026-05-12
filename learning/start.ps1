@@ -1,28 +1,24 @@
 <#
 .SYNOPSIS
-  启动 MiniMind 实验台后端 (learning/server.py)。
-  自动激活 .venv，无需手动 conda activate。
+  Activate the venv and launch the MiniMind learning lab (server.py).
+  No conda required.
 
 .PARAMETER VenvPath
-  venv 目录。默认 <项目根>/.venv
+  venv directory. Defaults to <repo>/.venv
 
 .PARAMETER NoBrowser
-  不自动打开浏览器。
+  Skip auto-opening the browser.
 
 .PARAMETER Port
-  改变监听端口 (默认 8765)。
+  Display port (default 8765). To actually change the listening port,
+  edit the trailing app.run() in server.py.
 
 .EXAMPLE
   .\start.ps1
-  # 默认行为：激活 .venv → 启动 server.py → 自动打开浏览器
+  # Activate venv, launch server.py, auto-open browser
 
 .EXAMPLE
   .\start.ps1 -NoBrowser
-  # 不自动打开浏览器
-
-.EXAMPLE
-  .\start.ps1 -Port 9000
-  # 监听 9000 端口（需要先修改 server.py 末尾 port 数）
 #>
 
 [CmdletBinding()]
@@ -33,49 +29,47 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Resolve-Path (Join-Path $ScriptDir "..")
 
 if (-not $VenvPath) {
     $VenvPath = Join-Path $ProjectRoot ".venv"
 }
 
-$VenvPython = Join-Path $VenvPath "Scripts\python.exe"
+$VenvPython     = Join-Path $VenvPath "Scripts\python.exe"
 $ActivateScript = Join-Path $VenvPath "Scripts\Activate.ps1"
-$ServerScript = Join-Path $ScriptDir "server.py"
+$ServerScript   = Join-Path $ScriptDir "server.py"
 
-# ────── 健康检查 ──────
+# ------ sanity checks ------
 if (-not (Test-Path $VenvPython)) {
-    Write-Host "❌ 找不到 venv 中的 python: $VenvPython" -ForegroundColor Red
+    Write-Host "[ERR] venv python not found: $VenvPython" -ForegroundColor Red
     Write-Host ""
-    Write-Host "请先运行一次性安装脚本：" -ForegroundColor Yellow
+    Write-Host "Run the one-time installer first:" -ForegroundColor Yellow
     Write-Host "    .\setup_env.ps1" -ForegroundColor Yellow
     exit 1
 }
-
 if (-not (Test-Path $ServerScript)) {
-    Write-Host "❌ 找不到 server.py: $ServerScript" -ForegroundColor Red
+    Write-Host "[ERR] server.py not found: $ServerScript" -ForegroundColor Red
     exit 1
 }
 
-# ────── 显示信息 ──────
+# ------ banner ------
 Write-Host ""
-Write-Host "╔══════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║  🧠 MiniMind 学习实验台启动                              ║" -ForegroundColor Cyan
-Write-Host "╚══════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host "  MiniMind Learning Lab" -ForegroundColor Cyan
+Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "  venv      : $VenvPath" -ForegroundColor DarkGray
+Write-Host "  venv      : $VenvPath"     -ForegroundColor DarkGray
 Write-Host "  server.py : $ServerScript" -ForegroundColor DarkGray
 Write-Host "  URL       : http://localhost:$Port" -ForegroundColor Yellow
 Write-Host ""
 
-# ────── 激活 venv (使当前会话可用 python/pip) ──────
+# ------ activate venv into this shell ------
 & $ActivateScript
 
-# ────── 可选: 自动开浏览器 ──────
+# ------ optional: open browser ------
 if (-not $NoBrowser) {
     $url = "http://localhost:$Port/index.html"
-    # 等服务器启动后再开
     Start-Job -ScriptBlock {
         param($u)
         Start-Sleep -Seconds 2
@@ -83,12 +77,12 @@ if (-not $NoBrowser) {
     } -ArgumentList $url | Out-Null
 }
 
-# ────── 启动 server.py (前台) ──────
-Write-Host "按 Ctrl+C 停止服务" -ForegroundColor DarkGray
+# ------ run server (foreground) ------
+Write-Host "Press Ctrl+C to stop." -ForegroundColor DarkGray
 Write-Host ""
 try {
     & $VenvPython $ServerScript
 } finally {
     Write-Host ""
-    Write-Host "👋 server.py 已停止" -ForegroundColor Cyan
+    Write-Host "server.py stopped." -ForegroundColor Cyan
 }

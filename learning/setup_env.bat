@@ -1,7 +1,7 @@
 @echo off
 REM ============================================================
-REM  MiniMind venv 一次性安装 (双击即可)
-REM  默认 CUDA 12.1 版 PyTorch
+REM   MiniMind venv one-time installer (double-click)
+REM   Default: PyTorch 2.6.0 + CUDA 12.1
 REM ============================================================
 
 cd /d "%~dp0"
