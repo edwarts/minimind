@@ -100,7 +100,7 @@
         <div class="card">
           <div class="card-icon">🚀</div>
           <h3>家用 GPU 可跑</h3>
-          <p>3090 单卡 ~2 小时跑完 Pretrain，~6 小时跑完 SFT。本教程完全可以在你已经准备好的 <code>learn-llm</code> conda 环境中复现。</p>
+          <p>3090 单卡 ~2 小时跑完 Pretrain，~6 小时跑完 SFT。本教程提供 venv 一键安装脚本（<code>learning/setup_env.ps1</code>），无需 conda。</p>
         </div>
       </div>
 
@@ -119,22 +119,31 @@
     <!-- ============== Section 2: 快速开始 ============== -->
     <section id="setup" class="section">
       <h2><span class="num">02</span> 快速开始</h2>
-      <p>本教程假设你已经准备好 conda 环境 <code>learn-llm</code> 并切换到了项目根目录。</p>
+      <p>本教程提供一组 PowerShell 脚本，帮你一次性建立 venv 并启动实验台 —— 完全不依赖 conda。</p>
 
-      <h3>2.1 环境激活与依赖</h3>
-      <pre><code class="language-bash"># 激活 conda 环境
-conda activate learn-llm
+      <h3>2.1 环境激活与依赖（venv 工作流，不用 conda）</h3>
+      <p>本教程提供一组 <strong>PowerShell 脚本</strong>（在 <code>learning/</code> 目录下），帮你跳过 conda 直接用 Python venv：</p>
+      <pre><code class="language-powershell"># ① 第一次安装（仅一次，约 5-10 分钟）
+cd C:\code-base\minimind\learning
+.\setup_env.ps1
+# 或双击 setup_env.bat —— 自动绕开 ExecutionPolicy 限制
+# 默认在项目根创建 .venv，装 PyTorch 2.6.0 (CUDA 12.1) + 全部 requirements
 
-# 安装依赖（第一次运行）
-pip install -r requirements.txt
+# ② 日常启动实验台（一行命令）
+.\start.ps1
+# 或双击 start.bat
+# 自动激活 venv + 启动 server.py + 打开浏览器
 
-# 关键依赖：
-#   torch==2.6.0       — PyTorch 主体
-#   transformers==4.57.1  — HuggingFace 接口
-#   tokenizers         — BPE 分词器训练
-#   trl==0.13.0        — RLHF 工具
-#   peft==0.7.1        — LoRA 等参数高效微调
-#   streamlit          — Web UI 推理</code></pre>
+# ③ 手动激活 venv 到当前 shell（之后随意敲 python）
+. .\activate.ps1
+# ↑ 前面这个点+空格是 PowerShell 的 dot-source 语法，必须有
+
+python eval_llm.py --weight full_sft     # 这之后所有 python 命令都走 .venv
+cd ..\trainer
+python train_pretrain.py
+deactivate                               # 退出</code></pre>
+      <p class="cap">📍 <strong>关键依赖</strong>（脚本自动装）：<code>torch==2.6.0</code>（CUDA 12.1）· <code>transformers==4.57.1</code> · <code>trl==0.13.0</code> · <code>peft==0.7.1</code> · <code>flask</code> + <code>flask_cors</code>（实验台后端）· <code>streamlit</code>（Web UI 推理）</p>
+      <p class="cap">💡 没有 NVIDIA 显卡？用 <code>.\setup_env.ps1 -CudaVersion cpu</code>。显卡驱动很新（≥550）？用 <code>-CudaVersion cu124</code>。</p>
 
       <h3>2.2 你当前的数据集清单</h3>
       <p>本机 <code>./dataset/</code> 中已经下载的文件（基于实际扫描）：</p>
@@ -358,7 +367,7 @@ ls model/tokenizer.json model/tokenizer_config.json
           <div class="walk-num">2</div>
           <div class="walk-content">
             <h4>预训练（用你的 pretrain_hq.jsonl，约 1.1 小时）</h4>
-            <pre><code class="language-bash">conda activate learn-llm
+            <pre><code class="language-bash">. .\learning\activate.ps1   # dot-source 激活 venv
 cd trainer
 python train_pretrain.py \
     --data_path ../dataset/pretrain_hq.jsonl \
@@ -712,7 +721,7 @@ assert tokenizer.token_to_id("&lt;|im_end|&gt;") == 2</code></pre>
 
       <div class="cli-card">
         <div class="cli-title">▶️ 运行命令</div>
-        <pre><code class="language-bash">conda activate learn-llm
+        <pre><code class="language-bash">. .\learning\activate.ps1   # dot-source 激活 venv
 cd scripts
 python train_tokenizer.py
 # 输出： ../model/tokenizer.json + tokenizer_config.json
@@ -803,7 +812,7 @@ for step, (X, Y, loss_mask) in enumerate(loader):
 
       <div class="cli-card">
         <div class="cli-title">▶️ 运行命令</div>
-        <pre><code class="language-bash">conda activate learn-llm
+        <pre><code class="language-bash">. .\learning\activate.ps1   # dot-source 激活 venv
 cd trainer
 python train_pretrain.py \
     --data_path ../dataset/pretrain_hq.jsonl \
@@ -1403,7 +1412,7 @@ python train_full_sft.py --use_moe 1 --from_weight pretrain
       </div>
 
       <h3>14.3 训练日志实时模拟器</h3>
-      <p>选择一个训练阶段，<strong>模拟真实跑训练时 stdout 的样子</strong>。这就是你 conda 环境激活后跑 <code>python train_xxx.py</code> 会看到的输出（已加速 100x）。</p>
+      <p>选择一个训练阶段，<strong>模拟真实跑训练时 stdout 的样子</strong>。这就是你激活 venv 后跑 <code>python train_xxx.py</code> 会看到的输出（已加速 100x）。</p>
       <div class="tlog-demo">
         <div class="tlog-controls">
           <select id="tlStage">
@@ -1444,16 +1453,17 @@ python train_full_sft.py --use_moe 1 --from_weight pretrain
     <!-- ============== Section 14.5: 实时实验台（连接 Flask 后端） ============== -->
     <section id="lab" class="section">
       <h2><span class="num">14.5</span> 🧪 实时实验台 <span class="lab-pill" id="labPill">检测中...</span></h2>
-      <p>26M 模型够小，<strong>完全可以在本地直接跑起来</strong>。本章节通过一个 Flask 后端把页面连到你的 conda 环境，实现真实的对话推理和训练。</p>
+      <p>26M 模型够小，<strong>完全可以在本地直接跑起来</strong>。本章节通过一个 Flask 后端把页面连到你的 venv 环境，实现真实的对话推理和训练。</p>
 
       <div class="callout note">
-        <strong>启动后端（一次即可）：</strong>
-        <pre style="margin:8px 0;background:#0d1117"><code class="language-bash">conda activate learn-llm
-pip install flask flask-cors    # 第一次需要
-cd learning
-python server.py
-# 看到 "监听地址 : http://localhost:8765" 即成功</code></pre>
-        启动后再刷新本页面，下方实验台会自动连接。<strong>不启动后端也能用</strong> — 会自动降级到"模拟模式"，依然可以体验流程。
+        <strong>启动后端（一次性安装 + 一行启动）：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code class="language-powershell"># 第一次（约 5-10 分钟，自动建 venv + 装 PyTorch + 全部依赖）
+cd C:\code-base\minimind\learning
+.\setup_env.ps1               # 或双击 setup_env.bat
+
+# 日常启动（一行命令，自动激活 venv + 启动 + 开浏览器）
+.\start.ps1                   # 或双击 start.bat</code></pre>
+        启动后会自动打开 <a href="http://localhost:8765/">http://localhost:8765</a>。<strong>不启动后端也能用</strong> — 实验台会自动降级到"模拟模式"。
       </div>
 
       <h3>14.5.1 系统状态</h3>
@@ -1740,7 +1750,7 @@ python server.py
 
       <div class="cli-card">
         <div class="cli-title">▶️ 构建数据集（任选其一）</div>
-        <pre><code class="language-bash">conda activate learn-llm
+        <pre><code class="language-bash">. .\learning\activate.ps1   # dot-source 激活 venv
 cd learning
 
 # 方式 A: Memory Lake API 在线时（推荐 — 拿到真实交易反馈）
@@ -1834,7 +1844,7 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
     <!-- ============== Section 15: 命令速查 ============== -->
     <section id="commands" class="section">
       <h2><span class="num">15</span> 命令速查表</h2>
-      <p>把整个训练管道串起来。所有命令都在 <code>conda activate learn-llm</code> 之后执行。</p>
+      <p>把整个训练管道串起来。所有命令都在 <code>. .\learning\activate.ps1</code>（dot-source 激活 venv）之后执行。</p>
 
       <table class="cmd-table">
         <thead>

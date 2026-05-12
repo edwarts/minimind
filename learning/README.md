@@ -12,21 +12,58 @@
 
 ### 方式 1：仅看教程（最简单）
 
-直接双击 `index.html` 即可。基础教程内容、所有可视化演示都不需要后端。
+直接双击 `index.html`。基础教程内容、所有可视化演示都不需要后端。
 
 ### 方式 2：教程 + 实时实验台（推荐，能真跑模型）⭐
 
-这种方式会启动一个 Flask 后端，让 H5 页面可以**真实加载 minimind 模型并对话、并启动训练任务**：
+这种方式启动 Flask 后端，让 H5 页面可以**真实加载 minimind 模型并对话、并启动训练**。**已经完全摆脱 conda**，全部用 Python venv：
 
-```bash
-conda activate learn-llm
-pip install flask flask-cors    # 第一次需要装这两个
-cd learning
-python server.py
-# 看到 "监听地址 : http://localhost:8765" 即成功
+#### 第一次：一次性安装（约 5–10 分钟，下载 PyTorch）
+
+```powershell
+cd C:\code-base\minimind\learning
+
+# 默认设置：venv at <项目根>\.venv  +  PyTorch CUDA 12.1
+.\setup_env.ps1
+
+# 显卡很新（驱动 >=550）可以用 CUDA 12.4
+.\setup_env.ps1 -CudaVersion cu124
+
+# 没有 NVIDIA 显卡
+.\setup_env.ps1 -CudaVersion cpu
+
+# 强制重建（venv 已存在时）
+.\setup_env.ps1 -Force
 ```
 
-然后浏览器访问 <http://localhost:8765/>。Section 14.5（实时实验台）会自动检测到后端并显示"🟢 在线"。
+或者直接 **双击 `setup_env.bat`**（自动绕开 ExecutionPolicy）。
+
+#### 日常：一行启动
+
+```powershell
+cd C:\code-base\minimind\learning
+.\start.ps1
+```
+
+或 **双击 `start.bat`**。脚本会自动激活 venv、启动 `server.py`、打开浏览器到 <http://localhost:8765/>。
+
+Section 14.5（实时实验台）会自动检测到后端并显示"🟢 在线"。
+
+#### 手动激活 venv（之后想随意敲 python 命令）
+
+```powershell
+. .\learning\activate.ps1
+# ↑ 前面这个点+空格是必须的（dot-source 语法）
+
+# 然后所有命令直接用 python，不用 conda：
+python eval_llm.py --weight full_sft
+cd trainer
+python train_pretrain.py
+pip install xxx
+
+# 退出：
+deactivate
+```
 
 **实验台支持：**
 - ✅ 加载任意 `out/*.pth` 权重到 GPU（可叠加 LoRA）
@@ -37,8 +74,9 @@ python server.py
 
 ### 方式 3：仅静态服务
 
-```bash
-cd learning && python -m http.server 8000
+```powershell
+cd learning
+python -m http.server 8000
 # http://localhost:8000
 ```
 
@@ -105,14 +143,18 @@ cd learning && python -m http.server 8000
 | SPO | [trainer/train_spo.py](../trainer/train_spo.py) |
 | 推理 | [eval_llm.py](../eval_llm.py) |
 
-## 🖥️ 配套环境
+## 🖥️ 配套环境（不依赖 conda）
 
-教程假设你已经准备好了名为 `learn-llm` 的 conda 环境，并安装了 minimind 的依赖：
+教程使用 Python venv，**不需要安装 conda**：
 
-```bash
-conda activate learn-llm
-pip install -r ../requirements.txt
+```powershell
+cd C:\code-base\minimind\learning
+.\setup_env.ps1            # 一次性建立 .venv 并装好所有依赖
+.\start.ps1                # 日常启动实验台
+. .\activate.ps1           # 把 venv 激活到当前 shell（dot-source）
 ```
+
+详见上面"如何打开"章节。
 
 ## 📦 文件清单
 
@@ -123,6 +165,13 @@ learning/
 ├─ script.js                     交互逻辑（演示动画/实验台前端）
 ├─ server.py                     ⭐ 实时实验台 Flask 后端
 ├─ finance_dataset_builder.py    💹 金融数据微调脚本（§14.7 配套）
+│
+├─ setup_env.ps1                 🛠️ 一次性建立 venv (PowerShell)
+├─ setup_env.bat                 🛠️ 一次性建立 venv (双击启动)
+├─ start.ps1                     ▶️ 日常启动实验台 (PowerShell)
+├─ start.bat                     ▶️ 日常启动实验台 (双击启动)
+├─ activate.ps1                  🔌 把 venv 激活到当前 shell
+│
 └─ README.md                     本说明
 ```
 
@@ -131,8 +180,8 @@ learning/
 如果你也在用 `Taihang-Trade` / `Taihang-alphalake`，可以把这两个项目积累的真实数据
 转成 minimind 能吃的 ChatML：
 
-```bash
-conda activate learn-llm
+```powershell
+. .\learning\activate.ps1     # 激活 venv (dot-source)
 cd learning
 
 # Memory Lake API 在线时（默认从 localhost:5000 拉交易反馈数据）
@@ -142,11 +191,11 @@ python finance_dataset_builder.py
 python finance_dataset_builder.py --offline
 
 # 然后训练 LoRA
-cd ../trainer
-python train_lora.py \
-    --data_path ../dataset/lora_finance.jsonl \
-    --lora_name lora_finance \
-    --from_weight full_sft \
+cd ..\trainer
+python train_lora.py `
+    --data_path ../dataset/lora_finance.jsonl `
+    --lora_name lora_finance `
+    --from_weight full_sft `
     --epochs 50 --batch_size 16 --learning_rate 1e-4
 ```
 

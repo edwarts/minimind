@@ -2,3 +2,12 @@ model/__pycache__
 out
 website/
 docs-minimind/
+
+# Python venv (learning/setup_env.ps1)
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Lab runtime artifacts
+learning/*.log
