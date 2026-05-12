@@ -23,16 +23,20 @@
 ```powershell
 cd C:\code-base\minimind\learning
 
-# 默认设置：venv at <项目根>\.venv  +  PyTorch CUDA 12.1
+# 默认: venv at <项目根>\.venv  +  PyTorch CUDA 12.4
+# (cu121 通道不发布 torch 2.6.0, 默认 cu124; 失败时自动 fallback 到 cu118/cu126)
 .\setup_env.ps1
 
-# 显卡很新（驱动 >=550）可以用 CUDA 12.4
-.\setup_env.ps1 -CudaVersion cu124
+# 老 CUDA 11.x 驱动
+.\setup_env.ps1 -CudaVersion cu118
 
 # 没有 NVIDIA 显卡
 .\setup_env.ps1 -CudaVersion cpu
 
-# 强制重建（venv 已存在时）
+# 关掉自动 fallback (调试用)
+.\setup_env.ps1 -NoFallback
+
+# 强制重建 venv
 .\setup_env.ps1 -Force
 ```
 

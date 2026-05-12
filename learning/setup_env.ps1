@@ -19,7 +19,13 @@
   Path to create the venv in. Defaults to <repo>/.venv.
 
 .PARAMETER CudaVersion
-  PyTorch CUDA wheel index: cpu / cu118 / cu121 / cu124. Default cu121.
+  PyTorch CUDA wheel index: cpu / cu118 / cu121 / cu124 / cu126.
+  Default cu124 (where torch 2.6.0 is actually published).
+  Note: cu121 does NOT have torch 2.6.0 (only up to 2.5.1).
+
+.PARAMETER NoFallback
+  Disable automatic fallback. By default, if the chosen channel fails,
+  the script tries cu124 -> cu118 -> cu126 -> cpu in order.
 
 .PARAMETER Force
   Delete and recreate the venv if it already exists.
@@ -29,11 +35,11 @@
 
 .EXAMPLE
   .\setup_env.ps1
-  # Default: <repo>/.venv with PyTorch CUDA 12.1
+  # Default: <repo>/.venv with PyTorch CUDA 12.4 (auto-fallback if it fails)
 
 .EXAMPLE
-  .\setup_env.ps1 -CudaVersion cu124
-  # PyTorch with CUDA 12.4
+  .\setup_env.ps1 -CudaVersion cu118
+  # Older CUDA driver
 
 .EXAMPLE
   .\setup_env.ps1 -CudaVersion cpu -Force
@@ -43,8 +49,9 @@
 [CmdletBinding()]
 param(
     [string]$VenvPath = "",
-    [ValidateSet("cpu", "cu118", "cu121", "cu124")]
-    [string]$CudaVersion = "cu121",
+    [ValidateSet("cpu", "cu118", "cu121", "cu124", "cu126")]
+    [string]$CudaVersion = "cu124",
+    [switch]$NoFallback,
     [switch]$Force,
     [string]$PyExe = ""
 )
@@ -148,23 +155,58 @@ if ($LASTEXITCODE -ne 0) { Write-Err "pip upgrade failed"; exit 1 }
 Write-Ok "pip toolchain ready"
 
 # ----------------------------------------------------------------------------
-#  Step 4: install PyTorch from the right CUDA index
+#  Step 4: install PyTorch from the right CUDA index (with auto-fallback)
 # ----------------------------------------------------------------------------
 Write-Step "Step 4/6 - Installing PyTorch 2.6.0 ($CudaVersion)"
 
-if ($CudaVersion -eq "cpu") {
-    $torchIndex = "https://download.pytorch.org/whl/cpu"
-} else {
-    $torchIndex = "https://download.pytorch.org/whl/$CudaVersion"
+# Heads-up about a known mismatch
+if ($CudaVersion -eq "cu121") {
+    Write-Warn "cu121 does NOT publish torch 2.6.0 (only up to 2.5.1)."
+    if ($NoFallback) {
+        Write-Err "  -NoFallback was set, so we will not retry on other channels."
+    } else {
+        Write-Warn "  Will auto-fallback to cu124 if cu121 fails."
+    }
 }
-Write-Host "  index: $torchIndex" -ForegroundColor DarkGray
 
-& $VenvPython -m pip install --index-url $torchIndex torch==2.6.0 torchvision==0.21.0
-if ($LASTEXITCODE -ne 0) {
-    Write-Err "PyTorch install failed. Try a different -CudaVersion (cu118/cu121/cu124/cpu)"
+# Build the ordered list of channels to try
+if ($NoFallback) {
+    $candidates = @($CudaVersion)
+} else {
+    $defaultChain = @("cu124", "cu118", "cu126", "cpu")
+    $candidates = @($CudaVersion) + ($defaultChain | Where-Object { $_ -ne $CudaVersion })
+}
+
+$installed = $false
+$lastChannel = $null
+foreach ($ch in $candidates) {
+    $idx = if ($ch -eq "cpu") {
+        "https://download.pytorch.org/whl/cpu"
+    } else {
+        "https://download.pytorch.org/whl/$ch"
+    }
+    Write-Host ""
+    Write-Host "  Trying channel: $ch" -ForegroundColor Cyan
+    Write-Host "  Index: $idx"        -ForegroundColor DarkGray
+
+    & $VenvPython -m pip install --index-url $idx torch==2.6.0 torchvision==0.21.0
+    if ($LASTEXITCODE -eq 0) {
+        $installed = $true
+        $lastChannel = $ch
+        break
+    }
+    Write-Warn "  Channel $ch failed, trying next..."
+}
+
+if (-not $installed) {
+    Write-Err "PyTorch install failed on all channels."
+    Write-Host "  Possible fixes:" -ForegroundColor Yellow
+    Write-Host "    1. Check internet/firewall - reach https://download.pytorch.org" -ForegroundColor Yellow
+    Write-Host "    2. Try explicitly: .\setup_env.ps1 -CudaVersion cpu" -ForegroundColor Yellow
+    Write-Host "    3. Pin to a different torch version in requirements.txt" -ForegroundColor Yellow
     exit 1
 }
-Write-Ok "PyTorch installed"
+Write-Ok "PyTorch installed via channel: $lastChannel"
 
 # ----------------------------------------------------------------------------
 #  Step 5: install the rest of requirements.txt

@@ -127,7 +127,8 @@
 cd C:\code-base\minimind\learning
 .\setup_env.ps1
 # 或双击 setup_env.bat —— 自动绕开 ExecutionPolicy 限制
-# 默认在项目根创建 .venv，装 PyTorch 2.6.0 (CUDA 12.1) + 全部 requirements
+# 默认在项目根创建 .venv，装 PyTorch 2.6.0 (CUDA 12.4) + 全部 requirements
+# 注意: cu121 通道不发布 torch 2.6.0，所以默认改成 cu124；装失败时自动 fallback
 
 # ② 日常启动实验台（一行命令）
 .\start.ps1
@@ -143,7 +144,7 @@ cd ..\trainer
 python train_pretrain.py
 deactivate                               # 退出</code></pre>
       <p class="cap">📍 <strong>关键依赖</strong>（脚本自动装）：<code>torch==2.6.0</code>（CUDA 12.1）· <code>transformers==4.57.1</code> · <code>trl==0.13.0</code> · <code>peft==0.7.1</code> · <code>flask</code> + <code>flask_cors</code>（实验台后端）· <code>streamlit</code>（Web UI 推理）</p>
-      <p class="cap">💡 没有 NVIDIA 显卡？用 <code>.\setup_env.ps1 -CudaVersion cpu</code>。显卡驱动很新（≥550）？用 <code>-CudaVersion cu124</code>。</p>
+      <p class="cap">💡 没有 NVIDIA 显卡？用 <code>.\setup_env.ps1 -CudaVersion cpu</code>。老 CUDA 11.x 驱动？用 <code>-CudaVersion cu118</code>。装失败时脚本会自动按 cu124 → cu118 → cu126 → cpu 顺序重试。</p>
 
       <h3>2.2 你当前的数据集清单</h3>
       <p>本机 <code>./dataset/</code> 中已经下载的文件（基于实际扫描）：</p>
@@ -1460,6 +1461,7 @@ python train_full_sft.py --use_moe 1 --from_weight pretrain
         <pre style="margin:8px 0;background:#0d1117"><code class="language-powershell"># 第一次（约 5-10 分钟，自动建 venv + 装 PyTorch + 全部依赖）
 cd C:\code-base\minimind\learning
 .\setup_env.ps1               # 或双击 setup_env.bat
+# 默认 CUDA 12.4 (因 cu121 通道无 torch 2.6.0)，失败时自动 fallback 到 cu118/cu126
 
 # 日常启动（一行命令，自动激活 venv + 启动 + 开浏览器）
 .\start.ps1                   # 或双击 start.bat</code></pre>
