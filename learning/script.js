@@ -1119,6 +1119,14 @@ async function labRefreshStatus() {
     document.getElementById('labDevice').textContent = j.device + (j.cuda_available ? ' ✓' : '');
     document.getElementById('labGPU').textContent = j.gpu
       ? `${j.gpu.name} (${j.gpu.mem_alloc_gb}/${j.gpu.mem_total_gb} GB 已用)` : '无 CUDA';
+    const rootEl = document.getElementById('labRoot');
+    if (rootEl) {
+      if (j.in_worktree) {
+        rootEl.innerHTML = `<code title="${escapeHtml(j.project_root)}">${escapeHtml(j.project_root)}</code> <span style="color:var(--hl);font-size:11px">⚠ 检测到 worktree, 已切回主仓库</span>`;
+      } else {
+        rootEl.innerHTML = `<code>${escapeHtml(j.project_root)}</code>`;
+      }
+    }
     if (j.loaded_model) {
       const m = j.loaded_model;
       document.getElementById('labLoaded').innerHTML =
@@ -1151,8 +1159,14 @@ async function labRefreshDatasets() {
     const ready = j.items.filter(i => i.exists).length;
     const expected = j.items.filter(i => i.stage !== 'extra').length;
     const stagesOK = j.available_stages.filter(s => s !== 'extra');
+    const worktreeNote = j.in_worktree
+      ? `<span style="color:var(--text-dim);font-size:12px">（检测到 git worktree，已切换到主仓库根 <code>${escapeHtml(j.project_root)}</code>）</span>`
+      : '';
     el.innerHTML = `
       <div class="lab-ds-summary">
+        <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px">
+          📂 扫描目录：<code>${escapeHtml(j.dataset_dir)}</code> ${worktreeNote}
+        </div>
         <div><strong>${ready}/${expected}</strong> 个预期文件就位 · 磁盘合计 <strong>${j.total_gb} GB</strong></div>
         <div>当前可跑的阶段：${stagesOK.length ? stagesOK.map(s => `<span class="lab-ds-stage">${s}</span>`).join('') : '<em>暂无</em>'}</div>
       </div>

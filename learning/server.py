@@ -32,8 +32,57 @@ import threading
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent  # 项目根目录
+
+def _resolve_project_root() -> Path:
+    """Figure out which project root to use for data / weights / training.
+
+    Priority:
+      1. $MINIMIND_ROOT env var (explicit override)
+      2. If we're inside a git worktree (i.e. .git is a *file* containing
+         `gitdir: <path-to-main-repo>/.git/worktrees/<name>`), resolve
+         and use the main repo root — that's where the user's actual
+         dataset/ and out/ live.
+      3. Otherwise use server.py's grandparent directory (= the worktree
+         or main repo root, same thing in non-worktree setups).
+    """
+    # 1. Env var override
+    env_root = os.environ.get("MINIMIND_ROOT")
+    if env_root:
+        p = Path(env_root).resolve()
+        if p.is_dir():
+            return p
+
+    here = Path(__file__).resolve().parent.parent
+
+    # 2. Git worktree detection
+    git_path = here / ".git"
+    if git_path.is_file():
+        try:
+            content = git_path.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                if line.lower().startswith("gitdir:"):
+                    gitdir = Path(line.split(":", 1)[1].strip())
+                    # gitdir looks like .../<main-repo>/.git/worktrees/<name>
+                    # main repo root = gitdir's parent (.git/worktrees) parent (.git) parent (repo)
+                    if gitdir.name and gitdir.parent.name == "worktrees":
+                        main_git = gitdir.parent.parent
+                        if main_git.name == ".git":
+                            main_repo = main_git.parent
+                            if main_repo.is_dir() and (main_repo / "dataset").is_dir():
+                                return main_repo
+        except Exception:
+            pass
+
+    # 3. Default
+    return here
+
+
+ROOT = _resolve_project_root()
+WORKTREE_ROOT = Path(__file__).resolve().parent.parent
+IS_WORKTREE = (ROOT != WORKTREE_ROOT)
+
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(WORKTREE_ROOT))
 
 try:
     from flask import Flask, request, jsonify, Response, stream_with_context
@@ -136,6 +185,10 @@ def datasets():
         "items": items,
         "total_gb": total_gb,
         "available_stages": sorted({i["stage"] for i in items if i["exists"]}),
+        "dataset_dir": str(ROOT / "dataset"),
+        "project_root": str(ROOT),
+        "in_worktree": IS_WORKTREE,
+        "worktree_root": str(WORKTREE_ROOT) if IS_WORKTREE else None,
     })
 
 
@@ -168,6 +221,9 @@ def status():
         "weights": weights,
         "loaded_model": APP_STATE["model_meta"],
         "training": APP_STATE["train_proc"] is not None and APP_STATE["train_proc"].poll() is None,
+        "project_root": str(ROOT),
+        "in_worktree": IS_WORKTREE,
+        "worktree_root": str(WORKTREE_ROOT) if IS_WORKTREE else None,
     })
 
 
@@ -490,10 +546,19 @@ if __name__ == "__main__":
     print(" MiniMind 学习教程 — 实时实验台后端")
     print("=" * 60)
     print(f" 项目根目录    : {ROOT}")
+    if IS_WORKTREE:
+        print(f" Worktree 根   : {WORKTREE_ROOT}")
+        print(f"   (检测到 git worktree, 数据/权重从主仓库读取)")
+    print(f" dataset/      : {ROOT / 'dataset'}  "
+          f"({'OK' if (ROOT / 'dataset').is_dir() else 'MISSING'})")
+    print(f" out/          : {ROOT / 'out'}  "
+          f"({'OK' if (ROOT / 'out').is_dir() else 'will be created when training starts'})")
     print(f" 设备          : {APP_STATE['device']}")
     if torch.cuda.is_available():
         print(f" GPU           : {torch.cuda.get_device_name(0)}")
     print(f" 监听地址      : http://localhost:8765")
     print(f" 教程页面      : http://localhost:8765/index.html")
+    print()
+    print(" Tip: 想覆盖项目根，设置环境变量 MINIMIND_ROOT 再启动")
     print("=" * 60)
     app.run(host="0.0.0.0", port=8765, debug=False, threaded=True)
