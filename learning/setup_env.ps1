@@ -210,15 +210,6 @@ Write-Ok "PyTorch installed via channel: $lastChannel"
 
 # ----------------------------------------------------------------------------
 #  Step 5: install the rest of requirements.txt
-#
-#  Some pins in requirements.txt have no prebuilt Windows wheels for
-#  modern Python (3.11+), which causes pip to try to compile from source
-#  and demands MSVC Build Tools (~7 GB). We relax those pins to the
-#  nearest version that ships a wheel.
-#
-#  Known offenders:
-#    - ujson==5.1.0  -> relaxed to ujson>=5.4.0  (5.10.0 has wheels for
-#                       py3.7-3.13, but 5.1.0 only has py3.10 and older)
 # ----------------------------------------------------------------------------
 Write-Step "Step 5/6 - Installing remaining requirements.txt"
 
@@ -228,27 +219,11 @@ if (-not (Test-Path $ReqFile)) {
     exit 1
 }
 
-# Build a sanitized temp requirements file:
-#   1. Skip torch / torchvision (already installed from CUDA index)
-#   2. Relax known-broken Windows pins
+# Skip torch / torchvision (already installed from CUDA index)
 $TempReq = Join-Path $env:TEMP "minimind-req-sanitized.txt"
-$relaxed = New-Object System.Collections.Generic.List[string]
 Get-Content $ReqFile | Where-Object {
     $_ -notmatch "^(torch|torchvision)\s*=="
-} | ForEach-Object {
-    $line = $_
-    if ($line -match "^ujson\s*==") {
-        $relaxed.Add("ujson 5.1.0 -> >=5.4.0 (Windows wheel availability)")
-        "ujson>=5.4.0"
-    } else {
-        $line
-    }
 } | Set-Content $TempReq -Encoding UTF8
-
-if ($relaxed.Count -gt 0) {
-    Write-Warn "Relaxed pins for Windows wheel compatibility:"
-    $relaxed | ForEach-Object { Write-Host "  - $_" -ForegroundColor DarkYellow }
-}
 
 # Use --prefer-binary so pip picks wheels over sdists whenever a wheel exists
 & $VenvPython -m pip install --prefer-binary -r $TempReq

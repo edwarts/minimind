@@ -40,9 +40,10 @@ cd C:\code-base\minimind\learning
 .\setup_env.ps1 -Force
 ```
 
-> 💡 **Windows 依赖兼容性：** `requirements.txt` 里 `ujson==5.1.0` 没有 Python 3.11+ 的预编译 wheel，
-> 强装会要求 MSVC Build Tools (~7 GB)。脚本会自动放宽到 `ujson>=5.4.0`（有 wheel），并且整体 pip 加
-> `--prefer-binary`。如果还有其他包失败，脚本会切到"逐包重试"模式，跳过不行的并打印清单。
+> 💡 **Windows 依赖兼容性：** `requirements.txt` 中已移除 `ujson==5.1.0`（旧版本没有 py3.11+ wheel，
+> 强装会要求 MSVC Build Tools ~7 GB）。minimind 自己没用 ujson，第三方包 `fsspec` 是
+> `try ujson / except json` 模式，标准 `json` 就够用。pip 整体加了 `--prefer-binary`，
+> 失败时自动逐包重试。
 
 或者直接 **双击 `setup_env.bat`**（自动绕开 ExecutionPolicy）。
 
