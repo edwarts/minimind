@@ -33,12 +33,16 @@ cd C:\code-base\minimind\learning
 # 没有 NVIDIA 显卡
 .\setup_env.ps1 -CudaVersion cpu
 
-# 关掉自动 fallback (调试用)
+# 关掉 PyTorch CUDA fallback (调试用)
 .\setup_env.ps1 -NoFallback
 
 # 强制重建 venv
 .\setup_env.ps1 -Force
 ```
+
+> 💡 **Windows 依赖兼容性：** `requirements.txt` 里 `ujson==5.1.0` 没有 Python 3.11+ 的预编译 wheel，
+> 强装会要求 MSVC Build Tools (~7 GB)。脚本会自动放宽到 `ujson>=5.4.0`（有 wheel），并且整体 pip 加
+> `--prefer-binary`。如果还有其他包失败，脚本会切到"逐包重试"模式，跳过不行的并打印清单。
 
 或者直接 **双击 `setup_env.bat`**（自动绕开 ExecutionPolicy）。
 

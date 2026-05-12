@@ -210,6 +210,15 @@ Write-Ok "PyTorch installed via channel: $lastChannel"
 
 # ----------------------------------------------------------------------------
 #  Step 5: install the rest of requirements.txt
+#
+#  Some pins in requirements.txt have no prebuilt Windows wheels for
+#  modern Python (3.11+), which causes pip to try to compile from source
+#  and demands MSVC Build Tools (~7 GB). We relax those pins to the
+#  nearest version that ships a wheel.
+#
+#  Known offenders:
+#    - ujson==5.1.0  -> relaxed to ujson>=5.4.0  (5.10.0 has wheels for
+#                       py3.7-3.13, but 5.1.0 only has py3.10 and older)
 # ----------------------------------------------------------------------------
 Write-Step "Step 5/6 - Installing remaining requirements.txt"
 
@@ -219,19 +228,58 @@ if (-not (Test-Path $ReqFile)) {
     exit 1
 }
 
-# Strip torch / torchvision lines (already installed from the CUDA index)
-$TempReq = Join-Path $env:TEMP "minimind-req-no-torch.txt"
+# Build a sanitized temp requirements file:
+#   1. Skip torch / torchvision (already installed from CUDA index)
+#   2. Relax known-broken Windows pins
+$TempReq = Join-Path $env:TEMP "minimind-req-sanitized.txt"
+$relaxed = New-Object System.Collections.Generic.List[string]
 Get-Content $ReqFile | Where-Object {
     $_ -notmatch "^(torch|torchvision)\s*=="
+} | ForEach-Object {
+    $line = $_
+    if ($line -match "^ujson\s*==") {
+        $relaxed.Add("ujson 5.1.0 -> >=5.4.0 (Windows wheel availability)")
+        "ujson>=5.4.0"
+    } else {
+        $line
+    }
 } | Set-Content $TempReq -Encoding UTF8
 
-& $VenvPython -m pip install -r $TempReq
+if ($relaxed.Count -gt 0) {
+    Write-Warn "Relaxed pins for Windows wheel compatibility:"
+    $relaxed | ForEach-Object { Write-Host "  - $_" -ForegroundColor DarkYellow }
+}
+
+# Use --prefer-binary so pip picks wheels over sdists whenever a wheel exists
+& $VenvPython -m pip install --prefer-binary -r $TempReq
 if ($LASTEXITCODE -ne 0) {
-    Write-Err "Dependency install failed"
-    exit 1
+    Write-Warn "Bulk install failed. Retrying packages one by one..."
+    $failed = New-Object System.Collections.Generic.List[string]
+    foreach ($line in Get-Content $TempReq) {
+        $pkg = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($pkg) -or $pkg.StartsWith("#")) { continue }
+        Write-Host "  pip install --prefer-binary $pkg" -ForegroundColor DarkGray
+        & $VenvPython -m pip install --prefer-binary $pkg 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            $failed.Add($pkg)
+            Write-Warn "  [SKIP] $pkg (will continue without it)"
+        }
+    }
+    if ($failed.Count -gt 0) {
+        Write-Warn "Could not install $($failed.Count) package(s):"
+        $failed | ForEach-Object { Write-Host "  - $_" -ForegroundColor DarkYellow }
+        Write-Host ""
+        Write-Host "  Workarounds:" -ForegroundColor Yellow
+        Write-Host "    1. Install MSVC Build Tools (heavy but unlocks sdist builds):"
+        Write-Host "       https://visualstudio.microsoft.com/visual-cpp-build-tools/"
+        Write-Host "    2. Manually pin to a version with a wheel, e.g.:"
+        Write-Host "       .\.venv\Scripts\python.exe -m pip install <pkg>~=<newer-version>"
+        Write-Host "    3. The lab still works as long as core deps (torch, transformers,"
+        Write-Host "       flask) installed - skipped packages are usually non-critical."
+    }
 }
 Remove-Item $TempReq -ErrorAction SilentlyContinue
-Write-Ok "All dependencies installed"
+Write-Ok "Dependency install pass complete"
 
 # ----------------------------------------------------------------------------
 #  Step 6: health check
