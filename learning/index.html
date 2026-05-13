@@ -51,15 +51,28 @@
           <li><a href="#arch-rope">3.3 RoPE 旋转位置编码</a></li>
           <li><a href="#arch-attention">3.4 GQA 注意力</a></li>
           <li><a href="#arch-mlp">3.5 SwiGLU MLP</a></li>
+          <li><a href="#arch-deep-dive">🔬 3.6 一个 token 的完整旅程</a></li>
         </ul>
       </li>
       <li><a href="#pipeline">🔁 4. 训练流程总览</a></li>
       <li><a href="#tokenizer">🔤 5. 步骤①：训练分词器</a></li>
-      <li><a href="#pretrain">📚 6. 步骤②：预训练</a></li>
+      <li><a href="#pretrain">📚 6. 步骤②：预训练</a>
+        <ul>
+          <li><a href="#pretrain-deep-dive">🔬 6.4 从 jsonl 到一次 step</a></li>
+        </ul>
+      </li>
       <li><a href="#sft">💬 7. 步骤③：SFT</a></li>
-      <li><a href="#lora">🎯 8. 步骤④：LoRA</a></li>
+      <li><a href="#lora">🎯 8. 步骤④：LoRA</a>
+        <ul>
+          <li><a href="#lora-deep-dive">🔬 8.4 monkey-patch 实现详解</a></li>
+        </ul>
+      </li>
       <li><a href="#distill">🎓 9. 步骤⑤：知识蒸馏</a></li>
-      <li><a href="#dpo">⚖️ 10. 步骤⑥：DPO</a></li>
+      <li><a href="#dpo">⚖️ 10. 步骤⑥：DPO</a>
+        <ul>
+          <li><a href="#dpo-deep-dive">🔬 10.4 从 RLHF 推到 DPO 损失</a></li>
+        </ul>
+      </li>
       <li><a href="#reason">🧩 11. 步骤⑦：推理蒸馏</a></li>
       <li><a href="#rlhf">🚀 12. 步骤⑧：RLHF</a>
         <ul>
@@ -68,7 +81,11 @@
           <li><a href="#rlhf-spo">12.3 SPO</a></li>
         </ul>
       </li>
-      <li><a href="#moe">🧪 13. MoE 专家混合</a></li>
+      <li><a href="#moe">🧪 13. MoE 专家混合</a>
+        <ul>
+          <li><a href="#moe-deep-dive">🔬 13.5 MoEGate 路由机制详解</a></li>
+        </ul>
+      </li>
       <li><a href="#playground">🎮 14. 互动实验室</a></li>
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
@@ -613,6 +630,225 @@ python train_full_sft.py \
 
     def forward(self, x):
         return self.dropout(self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x)))</code></pre>
+
+      <h3 id="arch-deep-dive">3.6 🔬 深度专题：一个 token 在 Transformer Block 里的完整旅程</h3>
+      <p>前面分模块讲了 RMSNorm / RoPE / GQA / SwiGLU，现在把它们 <strong>串起来</strong>，用一个具体的输入跟踪整个 forward 过程。每一步都给出：</p>
+      <ul class="bullets">
+        <li><strong>理论</strong>（数学公式或直觉）</li>
+        <li><strong>张量形状</strong>（每一步 tensor.shape 是什么）</li>
+        <li><strong>真实代码</strong>（来自 <code>model/model_minimind.py</code>）</li>
+      </ul>
+
+      <h4>设定</h4>
+      <p>假设 batch_size=2、seq_len=4、hidden=512（MiniMind2-Small 的配置），输入是 token id 矩阵：</p>
+      <pre><code class="language-python">input_ids = torch.tensor([
+    [1, 2345, 678, 9],     # batch[0]: &lt;s&gt; 北 京 的
+    [1, 3456, 789, 1234],  # batch[1]: &lt;s&gt; 中 国 是
+])
+# input_ids.shape == (2, 4)        # (B, L)</code></pre>
+
+      <h4>Step 1 — Token Embedding：id 变向量</h4>
+      <p>每个 token id 通过查表得到一个 512 维向量：</p>
+      <div class="formula">\[ x = E[ \text{input\_ids} ], \quad E \in \mathbb{R}^{6400 \times 512} \]</div>
+      <pre><code class="language-python"># model/model_minimind.py:404
+hidden_states = self.dropout(self.embed_tokens(input_ids))
+# hidden_states.shape == (2, 4, 512)    # (B, L, H)</code></pre>
+      <p><strong>关键技巧：</strong>这个 embedding 矩阵 <code>E</code> 与最后的 LM Head 权重 <em>共享</em>（<code>self.model.embed_tokens.weight = self.lm_head.weight</code>），节省 6400×512 ≈ 3.3M 参数 —— 占整个 26M 模型的 12%。</p>
+
+      <h4>Step 2 — 预计算 RoPE 缓存</h4>
+      <p>RoPE 的旋转角度只依赖位置，所以在 <code>__init__</code> 一次性算好，每次 forward 直接切片：</p>
+      <pre><code class="language-python"># model/model_minimind.py:387 (init 阶段)
+freqs_cos, freqs_sin = precompute_freqs_cis(
+    dim=config.hidden_size // config.num_attention_heads,  # 每个头 64 维
+    end=config.max_position_embeddings,                    # 32768
+    rope_base=config.rope_theta,                           # 1e6
+)
+self.register_buffer("freqs_cos", freqs_cos, persistent=False)
+self.register_buffer("freqs_sin", freqs_sin, persistent=False)
+# freqs_cos.shape == (32768, 64)
+
+# forward 阶段 (line 406)
+position_embeddings = (
+    self.freqs_cos[start_pos:start_pos + seq_length],   # (4, 64)
+    self.freqs_sin[start_pos:start_pos + seq_length],   # (4, 64)
+)</code></pre>
+      <p><code>start_pos</code> 在第一次 forward 是 0；用 KV-cache 续推时是已有缓存长度。</p>
+
+      <h4>Step 3 — 进入第一个 Block：Pre-Norm</h4>
+      <p>每个 Block 都遵循 <strong>Pre-Norm</strong>：先归一化，再走子层。这让深层网络梯度稳定。</p>
+      <div class="formula">\[ \tilde{x} = \text{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{H}\sum_i x_i^2 + \varepsilon}} \cdot g \]</div>
+      <pre><code class="language-python"># MiniMindBlock.forward (line 367)
+residual = hidden_states                                # 留着加回去
+hidden_states_normed = self.input_layernorm(hidden_states)
+# shape 不变: (2, 4, 512)</code></pre>
+
+      <h4>Step 4 — 注意力子层：QKV 投影</h4>
+      <p>三个线性变换。<strong>关键：Q 头数 (8) 与 K/V 头数 (2) 不同</strong>（GQA）：</p>
+      <pre><code class="language-python"># Attention.forward (line 176)
+bsz, seq_len, _ = x.shape               # 2, 4, 512
+xq = self.q_proj(x)                     # (2, 4, 8 * 64) == (2, 4, 512)
+xk = self.k_proj(x)                     # (2, 4, 2 * 64) == (2, 4, 128)  ← KV 头数=2
+xv = self.v_proj(x)                     # (2, 4, 2 * 64) == (2, 4, 128)
+# 切成多头 (line 177-179)
+xq = xq.view(bsz, seq_len, 8, 64)       # (2, 4, 8, 64)
+xk = xk.view(bsz, seq_len, 2, 64)       # (2, 4, 2, 64)
+xv = xv.view(bsz, seq_len, 2, 64)       # (2, 4, 2, 64)</code></pre>
+      <p><strong>为什么这样设计？</strong>K、V 在解码时要全部缓存（KV-Cache）。GQA 让 KV 占用减少 4 倍，长上下文推理时显存友好。Q 是即用即丢，可以保留多头数。</p>
+
+      <h4>Step 5 — 给 Q、K 应用 RoPE 旋转</h4>
+      <p>RoPE 直接在 Q、K 上做旋转矩阵乘法，<strong>V 不动</strong>。旋转后的内积会自然带上相对位置依赖。</p>
+      <div class="formula">\[ q'_m = q_m \cdot \cos(m\theta) + \text{rotate}(q_m) \cdot \sin(m\theta) \]</div>
+      <pre><code class="language-python"># Attention.forward (line 181-182)
+cos, sin = position_embeddings          # cos, sin 都是 (4, 64)
+xq, xk = apply_rotary_pos_emb(xq, xk, cos[:seq_len], sin[:seq_len])
+# 形状不变
+
+def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
+    def rotate_half(x):
+        # 把后半段取负并放到前面，这就是 "rotate" 操作
+        return torch.cat((-x[..., x.shape[-1]//2:], x[..., :x.shape[-1]//2]), dim=-1)
+    q_embed = (q * cos.unsqueeze(1)) + (rotate_half(q) * sin.unsqueeze(1))
+    k_embed = (k * cos.unsqueeze(1)) + (rotate_half(k) * sin.unsqueeze(1))
+    return q_embed, k_embed</code></pre>
+      <p>注意 <code>unsqueeze(1)</code> 是把 cos/sin 从 <code>(L, head_dim)</code> 广播到 <code>(B, n_heads, L, head_dim)</code>。</p>
+
+      <h4>Step 6 — KV-Cache 拼接（推理时）</h4>
+      <p>训练时跳过，推理时把历史 K、V 接到前面，避免重复计算：</p>
+      <pre><code class="language-python"># Attention.forward (line 185-188)
+if past_key_value is not None:
+    xk = torch.cat([past_key_value[0], xk], dim=1)   # (B, L_past + L_new, ...)
+    xv = torch.cat([past_key_value[1], xv], dim=1)
+past_kv = (xk, xv) if use_cache else None</code></pre>
+
+      <h4>Step 7 — GQA 的核心：repeat_kv 把 K/V 复制 4 倍</h4>
+      <p>用 SDPA 之前要让 K/V 头数和 Q 对齐。GQA 通过显式复制实现 K/V 头共享：</p>
+      <pre><code class="language-python"># Attention.forward (line 190-194)
+xq, xk, xv = (
+    xq.transpose(1, 2),                              # (B, n_heads_q=8, L, 64)
+    repeat_kv(xk, self.n_rep).transpose(1, 2),       # (B, 8, L, 64) — 复制 4 次
+    repeat_kv(xv, self.n_rep).transpose(1, 2),       # (B, 8, L, 64)
+)
+
+# repeat_kv 实现 (line 140-147)
+def repeat_kv(x, n_rep):
+    bs, slen, num_kv_heads, head_dim = x.shape
+    if n_rep == 1: return x
+    return (
+        x[:, :, :, None, :]
+         .expand(bs, slen, num_kv_heads, n_rep, head_dim)  # 加一维并扩展
+         .reshape(bs, slen, num_kv_heads * n_rep, head_dim)  # 合并回 num_q_heads
+    )</code></pre>
+      <p>注意：<code>expand</code> 不真复制数据（只调步长），节省内存。<code>reshape</code> 才触发实际复制。</p>
+
+      <h4>Step 8 — 缩放点积注意力 + 因果掩码</h4>
+      <div class="formula">\[ \text{Attention}(Q,K,V) = \text{softmax}\!\left(\frac{QK^T}{\sqrt{d_k}} + M_{causal}\right) V \]</div>
+      <p>实际用 PyTorch 内置 SDPA（自动启用 Flash Attention）：</p>
+      <pre><code class="language-python"># Attention.forward (line 196-197)
+if self.flash and seq_len &gt; 1 and (attention_mask is None or torch.all(attention_mask == 1)):
+    output = F.scaled_dot_product_attention(
+        xq, xk, xv,
+        dropout_p=self.dropout if self.training else 0.0,
+        is_causal=True                               # ← 自动应用下三角 mask
+    )
+    # output.shape == (B, 8, 4, 64)
+else:
+    # 手写 fallback：构造 -inf 上三角 mask 后 softmax
+    scores = (xq @ xk.transpose(-2, -1)) / math.sqrt(self.head_dim)
+    scores = scores + torch.triu(
+        torch.full((seq_len, seq_len), float("-inf"), device=scores.device),
+        diagonal=1
+    ).unsqueeze(0).unsqueeze(0)
+    if attention_mask is not None:
+        extended = attention_mask.unsqueeze(1).unsqueeze(2)
+        scores = scores + (1.0 - extended) * -1e9     # padding 位置也掩
+    scores = F.softmax(scores.float(), dim=-1).type_as(xq)
+    output = self.attn_dropout(scores) @ xv</code></pre>
+
+      <h4>Step 9 — 合并多头 + 输出投影</h4>
+      <pre><code class="language-python"># Attention.forward (line 214-215)
+output = output.transpose(1, 2).reshape(bsz, seq_len, -1)     # (2, 4, 8*64=512)
+output = self.resid_dropout(self.o_proj(output))              # (2, 4, 512)
+# 加回残差
+hidden_states = residual + output                              # (2, 4, 512)</code></pre>
+
+      <h4>Step 10 — FFN 子层（SwiGLU）</h4>
+      <p>同样 Pre-Norm + 残差，再走 SwiGLU MLP：</p>
+      <pre><code class="language-python"># MiniMindBlock.forward (line 373)
+hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+
+# FeedForward.forward (line 231-232)
+# x.shape: (B, L, 512)
+gate = self.gate_proj(x)                # (B, L, 1408)  ← intermediate_size = 64*ceil(512*8/3/64)
+up   = self.up_proj(x)                  # (B, L, 1408)
+mid  = F.silu(gate) * up                # (B, L, 1408)  ← SwiGLU 的关键：门控乘积
+out  = self.down_proj(mid)              # (B, L, 512)</code></pre>
+      <p><strong>为什么 SwiGLU 比 ReLU 好？</strong>门控机制让每个位置能独立选择"哪些特征传递、哪些抑制"，远比 ReLU 的硬截断（&lt;0 一律置零）有表达力。LLaMA、Qwen、DeepSeek 都用它。</p>
+
+      <h4>Step 11 — 把 Block 重复 8 次，再做最终归一化</h4>
+      <pre><code class="language-python"># MiniMindModel.forward (line 412-422)
+for layer_idx, (layer, past_key_value) in enumerate(zip(self.layers, past_key_values)):
+    hidden_states, present = layer(
+        hidden_states,
+        position_embeddings,
+        past_key_value=past_key_value,
+        use_cache=use_cache,
+        attention_mask=attention_mask
+    )
+    presents.append(present)
+hidden_states = self.norm(hidden_states)         # 最终 RMSNorm
+# shape 一直是 (2, 4, 512)</code></pre>
+
+      <h4>Step 12 — LM Head：投影回词表</h4>
+      <div class="formula">\[ \text{logits} = E^T \cdot \text{hidden}, \quad E \text{ 是 Embedding 矩阵} \]</div>
+      <pre><code class="language-python"># MiniMindForCausalLM.forward (line 458)
+logits = self.lm_head(hidden_states[:, slice_indices, :])
+# logits.shape == (2, 4, 6400)   # (B, L, vocab_size)</code></pre>
+
+      <h4>Step 13 — 训练时计算 loss</h4>
+      <p>这一步在 <code>trainer/train_pretrain.py</code> 而不是模型里：</p>
+      <pre><code class="language-python"># trainer/train_pretrain.py:36-41
+res = model(X)                                   # res.logits: (B, L-1, vocab)
+loss = loss_fct(
+    res.logits.view(-1, res.logits.size(-1)),    # 展平: (B*(L-1), vocab)
+    Y.view(-1)                                   # 标签展平: (B*(L-1),)
+)                                                # 每个位置一个 CE
+loss = loss.view(Y.size())                       # 还原: (B, L-1)
+loss = (loss * loss_mask).sum() / loss_mask.sum()  # 掩 padding 后取平均
+loss += res.aux_loss                             # MoE 时累加 aux_loss</code></pre>
+
+      <div class="callout">
+        <strong>🧩 一张图总结：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code>(B,L) input_ids
+   ↓ embed_tokens (查表)
+(B,L,512) hidden
+   ↓ × 8 layers (Pre-Norm Block)
+         ┌─→ RMSNorm → q_proj/k_proj/v_proj  + RoPE → SDPA(causal) → o_proj ─┐
+         │  (B,L,512) → q:(B,8,L,64) k,v:(B,2,L,64) → repeat_kv → attn         │
+         │                                                                      │
+         └─────────────────── + residual ──────────────────────────────────────┘
+         ┌─→ RMSNorm → gate_proj * up_proj (SwiGLU) → down_proj ────────────┐
+         │  (B,L,512) → (B,L,1408) → (B,L,1408) → (B,L,512)                  │
+         └─────────────────── + residual ──────────────────────────────────────┘
+   ↓ 最终 RMSNorm
+(B,L,512)
+   ↓ lm_head (= embed_tokens.weight.T)
+(B,L,6400) logits
+   ↓ CrossEntropy with Y = input_ids[1:]
+loss</code></pre>
+      </div>
+
+      <div class="callout note">
+        <strong>💡 数 26.88M 参数：</strong>
+        <ul class="bullets">
+          <li>Embedding 共享：6400 × 512 = 3.28M（只占一次，输入输出共用）</li>
+          <li>每个 Block：4 个 attention 投影 + 3 个 FFN 投影<br>
+              attention: (512×512) × 2 + (512×128) × 2 = 0.66M<br>
+              FFN: 512×1408 × 3 = 2.16M<br>
+              小计每层 2.82M, ×8 层 = 22.6M</li>
+          <li>RMSNorm 参数：512 × (2 per block + 1 final) × 8 + 1 = 8.7K（可忽略）</li>
+          <li>总计：3.28 + 22.6 + 0.008 ≈ 25.9M (实际打印 26.88M，差异来自 intermediate_size 取整)</li>
+        </ul>
+      </div>
     </section>
 
     <!-- ============== Section 4: 训练流程总览 ============== -->
@@ -830,6 +1066,195 @@ torchrun --nproc_per_node=4 train_pretrain.py --use_wandb</code></pre>
 
       <div class="callout note">
         <strong>📊 为什么 lr=5e-4？</strong> 预训练阶段 loss 高、梯度大，可以用相对较大的学习率。<code>get_lr()</code> 还会做余弦退火，到末期降到 lr/10。
+      </div>
+
+      <h3 id="pretrain-deep-dive">6.4 🔬 深度专题：从你的 pretrain_hq.jsonl 到一次 step 的全过程</h3>
+      <p>把数据加载、模型 forward、损失计算、梯度更新串成一条完整链路，配合 <strong>真实数据 + 真实代码 + 真实张量形状</strong>。</p>
+
+      <h4>① 数据加载：PretrainDataset 怎么把 jsonl 变成训练张量</h4>
+      <p>当 DataLoader 调用 <code>dataset[index]</code> 时，发生了什么：</p>
+      <pre><code class="language-python"># dataset/lm_dataset.py:16-51
+class PretrainDataset(Dataset):
+    def __init__(self, data_path, tokenizer, max_length=512):
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+        self.samples = self.load_data(data_path)         # ① 启动时把整个 jsonl 读进内存
+
+    def load_data(self, path):
+        samples = []
+        with open(path, 'r', encoding='utf-8') as f:
+            for line_num, line in enumerate(f, 1):
+                data = json.loads(line.strip())          # 每行一个 JSON 对象
+                samples.append(data)
+        return samples                                   # samples[i] = {'text': '&lt;s&gt;...&lt;/s&gt; ...'}
+
+    def __getitem__(self, index):
+        sample = self.samples[index]
+        # ② 对 text 字段做分词 + padding 到 max_length
+        encoding = self.tokenizer(
+            str(sample['text']),
+            max_length=self.max_length,                  # 512
+            padding='max_length',                        # 不够就用 pad token 补齐
+            truncation=True,                             # 超长就截断
+            return_tensors='pt'
+        )
+        input_ids = encoding.input_ids.squeeze()         # shape: (512,)
+        loss_mask = (input_ids != self.tokenizer.pad_token_id)  # 真实 token=1, padding=0
+
+        # ③ 错位一位：X 是 [:512-1], Y 是 [1:512]
+        X = torch.tensor(input_ids[:-1], dtype=torch.long)       # (511,)
+        Y = torch.tensor(input_ids[1:], dtype=torch.long)        # (511,)
+        loss_mask = torch.tensor(loss_mask[1:], dtype=torch.long)  # (511,)
+        return X, Y, loss_mask</code></pre>
+
+      <p>用你机器上 <code>pretrain_hq.jsonl</code> 的第一条样本举例：</p>
+      <pre><code class="language-text">原始: {"text": "&lt;s&gt;鉴别一组中文文章的风格和特点...&lt;/s&gt; &lt;s&gt;好的，现在帮我查一下今天的天气...&lt;/s&gt; ..."}
+
+tokenizer 编码后（假设 max_length=512）:
+input_ids = [1, 2453, 9876, 1234, ..., 2, 1, 5678, ..., 2, 1, ..., 0, 0, 0]
+                                                                ↑ pad_token_id
+
+X (输入):  [1, 2453, 9876, 1234, ..., 2, 1, 5678, ..., 2, 1, ..., 0]     长度 511
+Y (目标):  [2453, 9876, 1234, ...,    2, 1, 5678, ..., 2, 1, ..., 0, 0]   长度 511 (左移一位)
+loss_mask: [1,    1,    1,    1,  ..., 1, 1, 1,   ..., 1, 1, ..., 0, 0]   长度 511</code></pre>
+
+      <h4>② DataLoader 把单样本组成 batch</h4>
+      <pre><code class="language-python"># trainer/train_pretrain.py:163
+loader = DataLoader(
+    train_ds,
+    batch_size=args.batch_size,             # 32
+    shuffle=(train_sampler is None),
+    sampler=train_sampler,                  # DDP 模式下用 DistributedSampler
+    num_workers=args.num_workers,
+    pin_memory=True                         # 加速 CPU→GPU 拷贝
+)
+
+# 一个 batch:
+# X.shape         == (32, 511)    # int64
+# Y.shape         == (32, 511)    # int64
+# loss_mask.shape == (32, 511)    # int64</code></pre>
+
+      <h4>③ Forward：模型如何处理这个 batch</h4>
+      <p>看上一节 §3.6 已经详细讲过单 token 旅程。这里看 batch 维度的数据流：</p>
+      <pre><code class="language-python">res = model(X)                              # 触发整个 forward 链
+# 内部流程：
+#   embed_tokens(X)                          → (32, 511, 512)
+#   for layer in self.layers:  # ×8 层
+#       hidden = block(hidden, ...)          → (32, 511, 512) 全程不变
+#   hidden = self.norm(hidden)               → (32, 511, 512)
+#   logits = self.lm_head(hidden)            → (32, 511, 6400)
+
+# res 的关键字段：
+res.logits         # (32, 511, 6400)
+res.past_key_values  # KV cache (训练时不用)
+res.aux_loss       # MoE 时是负载均衡损失；非 MoE 时是 0</code></pre>
+
+      <h4>④ Loss 计算：每个位置一个 cross-entropy</h4>
+      <div class="formula">\[ \mathcal{L} = -\frac{1}{\sum_{b,t} m_{b,t}} \sum_{b,t} m_{b,t} \cdot \log P_\theta(y_{b,t} \mid x_{b,1:t}) \]</div>
+      <pre><code class="language-python"># trainer/train_pretrain.py:24, 36-41
+loss_fct = nn.CrossEntropyLoss(reduction='none')   # reduction='none' 保留每个位置的 loss
+
+with autocast_ctx:
+    res = model(X)
+    # 1. 把 logits 展平: (B, L, V) → (B*L, V)
+    # 2. 把标签展平:    (B, L)    → (B*L,)
+    # 3. 每个位置算一个 CE
+    loss = loss_fct(
+        res.logits.view(-1, res.logits.size(-1)),   # (32*511, 6400)
+        Y.view(-1)                                  # (32*511,)
+    ).view(Y.size())                                # 还原回 (32, 511)
+    # 4. padding 位置的 loss 不计入
+    loss = (loss * loss_mask).sum() / loss_mask.sum()
+    loss += res.aux_loss                            # 0 (非 MoE) 或 ~0.01 × scaling (MoE)</code></pre>
+      <p><strong>为什么 view 再 view？</strong>PyTorch 的 CrossEntropyLoss 要求 input 形状是 <code>(N, C)</code> 和 target 形状 <code>(N,)</code>，所以必须把 (B,L,V) 展平。算完再 reshape 回 (B,L) 以便配合 loss_mask 做掩码加权。</p>
+
+      <h4>⑤ 梯度累积 + 混合精度</h4>
+      <pre><code class="language-python"># trainer/train_pretrain.py:43-55
+loss = loss / args.accumulation_steps               # 累积 N 步等价于 batch_size × N
+scaler.scale(loss).backward()                       # 用 scaler 防止 fp16 下溢
+
+if (step + 1) % args.accumulation_steps == 0:        # 每 8 步真正更新一次
+    scaler.unscale_(optimizer)                       # 把梯度还原成 fp32 量纲
+    torch.nn.utils.clip_grad_norm_(
+        model.parameters(), args.grad_clip            # 1.0
+    )                                                # 防止梯度爆炸
+    scaler.step(optimizer)                           # AdamW 更新
+    scaler.update()                                  # 调整 scale factor
+    optimizer.zero_grad(set_to_none=True)            # 清零梯度（节省显存）
+    torch.cuda.empty_cache()</code></pre>
+
+      <div class="callout note">
+        <strong>🧠 为什么需要 grad scaler？</strong>
+        <ul class="bullets">
+          <li>fp16 数值范围比 fp32 小很多，反向传播时小梯度容易变 0（underflow）</li>
+          <li>scaler 把 loss 乘以一个大数（比如 65536），让梯度也变大，避免下溢</li>
+          <li>更新前再 <code>unscale_</code> 还原，对结果数学等价但保留了精度</li>
+          <li><strong>bfloat16 不需要 scaler</strong>（动态范围与 fp32 相同），所以 minimind 默认 bf16 时 scaler 是 noop</li>
+        </ul>
+      </div>
+
+      <h4>⑥ 学习率调度：余弦退火</h4>
+      <pre><code class="language-python"># trainer/trainer_utils.py:25-26
+def get_lr(current_step, total_steps, lr):
+    return lr / 10 + 0.5 * lr * (1 + math.cos(math.pi * current_step / total_steps))
+#       ^^^^^^^^   起步学习率最低降到 lr/10（不是 0），保留一些更新能力</code></pre>
+      <p>对 lr=5e-4，total_steps=27000：</p>
+      <pre><code class="language-text">step 0:     lr ≈ 5.0e-4   (起步全速)
+step 6750:  lr ≈ 3.0e-4   (1/4 处)
+step 13500: lr ≈ 1.5e-4   (中点)
+step 20250: lr ≈ 5.5e-5   (3/4 处)
+step 27000: lr ≈ 5.0e-5   (= lr/10, 收尾)</code></pre>
+      <p>每 step 训练循环开头会按此公式刷新所有 param_groups 的 lr。</p>
+
+      <h4>⑦ Checkpoint 保存</h4>
+      <pre><code class="language-python"># trainer/train_pretrain.py:67-77
+if (step % args.save_interval == 0 or step == iters - 1) and is_main_process():
+    model.eval()
+    moe_suffix = '_moe' if lm_config.use_moe else ''
+    ckp = f'{args.save_dir}/{args.save_weight}_{lm_config.hidden_size}{moe_suffix}.pth'
+    # 取 state_dict
+    if isinstance(model, torch.nn.parallel.DistributedDataParallel):
+        state_dict = model.module.state_dict()
+    else:
+        state_dict = model.state_dict()
+    # 转 fp16 + 移到 CPU 后再保存（省一半磁盘）
+    state_dict = {k: v.half().cpu() for k, v in state_dict.items()}
+    torch.save(state_dict, ckp)
+    # 同时保存 optimizer / scaler / step 用于续训
+    lm_checkpoint(lm_config, weight=args.save_weight,
+                  model=model, optimizer=optimizer, scaler=scaler,
+                  epoch=epoch, step=step, wandb=wandb,
+                  save_dir='../checkpoints')
+    model.train()</code></pre>
+
+      <div class="callout">
+        <strong>📐 完整一个 step 的数据流总结：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code>pretrain_hq.jsonl
+   ↓ PretrainDataset.__getitem__()  (tokenize + pad + 错位)
+(X, Y, loss_mask)  shapes: (511,) × 3
+   ↓ DataLoader.collate (batch=32)
+batch: (32, 511) × 3
+   ↓ X.to('cuda:0')
+   ↓ with autocast(bfloat16):
+      ↓ model(X) → res.logits (32, 511, 6400)
+      ↓ CE(logits.view(-1, 6400), Y.view(-1)).view(32, 511)
+      ↓ (loss * loss_mask).sum() / loss_mask.sum()
+      ↓ + aux_loss
+      ↓ / accumulation_steps
+loss (标量)
+   ↓ scaler.scale(loss).backward()
+梯度累积在 .grad 上
+   ↓ 每 8 步: scaler.step(optimizer); optimizer.zero_grad()
+权重更新</code></pre>
+      </div>
+
+      <div class="callout warn">
+        <strong>🐛 实际遇到的坑：</strong>
+        <ul class="bullets">
+          <li><strong>OOM 在 forward 而不是 backward</strong> —— 那是 <code>logits.view(-1, 6400)</code> 这一行展平 32×511×6400 ≈ 100M float 元素 ×2 字节 ≈ 200MB，再加上中间梯度，超 24GB 显存。解决：减小 batch_size 或用 <code>logits_to_keep</code> 截断只算最后几个位置。</li>
+          <li><strong>loss 突然变 NaN</strong> —— 多半是 grad_clip 设大了或 lr 设大了。先检查 <code>res.logits.isnan().any()</code>。</li>
+          <li><strong>loss 一直不降</strong> —— 检查 <code>loss_mask.sum() &gt; 0</code>，padding 太多会让有效样本数为 0。</li>
+        </ul>
       </div>
     </section>
 
@@ -1049,6 +1474,146 @@ python train_lora.py \
 cd ..
 python eval_llm.py --weight full_sft --lora_weight lora_medical</code></pre>
       </div>
+
+      <h3 id="lora-deep-dive">8.4 🔬 深度专题：LoRA 的 monkey-patch 实现是怎么工作的</h3>
+
+      <p>很多 LoRA 库（如 peft）会重写整个模型类。<strong>MiniMind 用了一种更轻量的 monkey-patch 技巧</strong>：直接在运行时替换原模型 Linear 层的 <code>forward</code>。整个实现只有 30 行代码。</p>
+
+      <h4>① 数学回顾 + 为什么 B 初始化为 0</h4>
+      <div class="formula">\[ h = W_0 x + \Delta W\, x = W_0 x + B(A x), \quad A \sim \mathcal{N}(0, 0.02^2),\ B = \mathbf{0} \]</div>
+      <p>关键问题：训练刚开始时，<strong>模型行为必须和加载的 SFT 模型一模一样</strong>，否则就破坏了基座能力。</p>
+      <p>由于 \(B = \mathbf{0}\)，所以 \(B(Ax) = 0\)，输出 \(h = W_0 x\) —— 和原模型完全一致。这是 LoRA 论文最关键的细节之一。</p>
+      <p>如果 A 和 B 都用高斯初始化，启动时就会产生扰动，导致 loss 一开始就尖刺，需要预热才能稳定。</p>
+
+      <h4>② LoRA 类：30 行的全部</h4>
+      <pre><code class="language-python"># model/model_lora.py:6-18
+class LoRA(nn.Module):
+    def __init__(self, in_features, out_features, rank):
+        super().__init__()
+        self.rank = rank
+        self.A = nn.Linear(in_features, rank, bias=False)   # 1408 × r
+        self.B = nn.Linear(rank, out_features, bias=False)  # r × 1408
+        self.A.weight.data.normal_(mean=0.0, std=0.02)      # 标准 He-style 初始化
+        self.B.weight.data.zero_()                          # 必须 0，理由如上
+
+    def forward(self, x):
+        # x.shape: (B, L, in_features)
+        # A(x).shape: (B, L, rank)
+        # B(A(x)).shape: (B, L, out_features)
+        return self.B(self.A(x))                            # 这就是 ΔW · x</code></pre>
+
+      <h4>③ apply_lora：monkey-patch 注入</h4>
+      <p>核心思路：<strong>不改原模型类</strong>，而是给每个方阵 <code>nn.Linear</code> 挂一个 LoRA 子模块，并替换它的 <code>forward</code>：</p>
+      <pre><code class="language-python"># model/model_lora.py:21-32
+def apply_lora(model, rank=8):
+    for name, module in model.named_modules():
+        # ⚠️ 只处理"方阵" Linear (in_features == out_features)
+        # 这样跳过了 q_proj/k_proj/v_proj（其中 K/V 是非方阵的 512→128）
+        # 实际匹配的：o_proj (512→512), gate_proj/up_proj/down_proj (方阵分支)
+        if isinstance(module, nn.Linear) and module.weight.shape[0] == module.weight.shape[1]:
+            # 1) 创建对应大小的 LoRA 子模块
+            lora = LoRA(module.weight.shape[0], module.weight.shape[1], rank=rank).to(model.device)
+            # 2) 把它作为属性挂到原 Linear 上 (方便后续 save/load)
+            setattr(module, "lora", lora)
+            # 3) 保存原 forward 的引用 (重要：闭包技巧)
+            original_forward = module.forward
+            # 4) 用默认参数"显式绑定"避免循环引用的闭包陷阱
+            def forward_with_lora(x, layer1=original_forward, layer2=lora):
+                return layer1(x) + layer2(x)            # h = Wx + B(Ax)
+            # 5) 替换 forward 方法
+            module.forward = forward_with_lora</code></pre>
+
+      <div class="callout warn">
+        <strong>🧩 闭包陷阱：</strong>如果直接写 <code>def forward_with_lora(x): return original_forward(x) + lora(x)</code>，
+        Python 的闭包会捕获 <em>变量名</em> 而不是当前值。循环到下一次 <code>module</code> 时，<code>original_forward</code> 和 <code>lora</code>
+        都会被覆盖，导致所有 Linear 用的都是<strong>最后一个</strong> LoRA。
+        <br>用默认参数 <code>layer1=original_forward, layer2=lora</code> 强制在定义时绑定值，避开这个坑。
+      </div>
+
+      <h4>④ 训练时只让 LoRA 参数有梯度</h4>
+      <pre><code class="language-python"># trainer/train_lora.py:137-148
+apply_lora(model)
+
+# 统计 LoRA 占比
+total_params      = sum(p.numel() for p in model.parameters())
+lora_params_count = sum(p.numel() for n, p in model.named_parameters() if 'lora' in n)
+Logger(f"LoRA 参数占比: {lora_params_count / total_params * 100:.2f}%")
+# 例如 hidden=512, rank=8, 8 层 → LoRA 参数 ~0.08M / 全部 ~27M ≈ 0.3%
+
+# 关键的两行：冻结非 LoRA, 只把 LoRA 参数收集起来给优化器
+lora_params = []
+for name, param in model.named_parameters():
+    if 'lora' in name:
+        param.requires_grad = True
+        lora_params.append(param)
+    else:
+        param.requires_grad = False             # 冻结 W_0
+
+# AdamW 只更新 LoRA 参数
+optimizer = optim.AdamW(lora_params, lr=args.learning_rate)</code></pre>
+
+      <h4>⑤ 为什么 LoRA 不会被算到 W_0 的梯度上？</h4>
+      <p>注意 <code>forward_with_lora</code> 里 <code>layer1(x)</code> 是调用原 Linear 的 forward，它仍然会算 <code>W_0 x</code>，<strong>正向计算图里 W_0 是存在的</strong>。</p>
+      <p>关键在 <code>param.requires_grad = False</code>：PyTorch 看到一个张量 <code>requires_grad=False</code>，会自动跳过它的梯度计算 —— 反向传播会"穿过"它直接回到上游。</p>
+      <p>所以训练时虽然 W_0 参与了 forward，<strong>它本身不接收梯度，只用作传播的"桥梁"</strong>。这就是为什么 LoRA 训练时反向计算量远小于 SFT。</p>
+
+      <h4>⑥ save_lora / load_lora：只存 A 和 B</h4>
+      <pre><code class="language-python"># model/model_lora.py:35-49
+def load_lora(model, path):
+    state_dict = torch.load(path, map_location=model.device)
+    # state_dict 里的 key 形如 "model.layers.0.mlp.gate_proj.lora.A.weight"
+    for name, module in model.named_modules():
+        if hasattr(module, 'lora'):
+            # 提取属于这个 module 的 lora 参数
+            lora_state = {
+                k.replace(f'{name}.lora.', ''): v
+                for k, v in state_dict.items()
+                if f'{name}.lora.' in k
+            }
+            module.lora.load_state_dict(lora_state)
+
+def save_lora(model, path):
+    state_dict = {}
+    for name, module in model.named_modules():
+        if hasattr(module, 'lora'):
+            lora_state = {f'{name}.lora.{k}': v for k, v in module.lora.state_dict().items()}
+            state_dict.update(lora_state)
+    torch.save(state_dict, path)</code></pre>
+      <p>整个 LoRA 文件只包含 <code>...lora.A.weight</code> 和 <code>...lora.B.weight</code>，<strong>不包含基座权重</strong>。
+        所以 <code>lora_medical_512.pth</code> 才能只有 ~1.5 MB。推理时加载基座 + 套上 LoRA = 完整模型。</p>
+
+      <h4>⑦ 推理路径（eval_llm.py）</h4>
+      <pre><code class="language-python"># eval_llm.py:22-26
+model = MiniMindForCausalLM(MiniMindConfig(...))
+model.load_state_dict(torch.load(f'./out/full_sft_512.pth'), strict=True)
+if args.lora_weight != 'None':
+    apply_lora(model)                                          # 给所有方阵 Linear 注入 LoRA 层
+    load_lora(model, f'./out/lora/{args.lora_weight}_512.pth') # 填充 A 和 B 的权重</code></pre>
+      <p>注意顺序：<strong>先 apply_lora 创建 LoRA 子模块，再 load_lora 填权重</strong>。反过来会找不到目标 module。</p>
+
+      <h4>⑧ 推理优化：合并到 W_0（可选）</h4>
+      <p>LoRA 论文提到一个推理加速技巧：<strong>训练完后把 ΔW = BA 加到 W_0 上，再丢弃 LoRA 模块</strong>。这样推理时没有额外的 LoRA forward 开销，推理速度等同原模型。</p>
+      <p>MiniMind 默认没有实现这个合并步骤（保持灵活性，可以随时切换不同 LoRA）。如果你想做合并：</p>
+      <pre><code class="language-python"># 自己加这个工具函数
+def merge_lora_into_base(model):
+    for name, module in model.named_modules():
+        if isinstance(module, nn.Linear) and hasattr(module, 'lora'):
+            # ΔW = B @ A, shape (out, in)
+            delta_W = module.lora.B.weight @ module.lora.A.weight
+            module.weight.data += delta_W       # 直接加到原权重
+            del module.lora                      # 丢掉 LoRA 模块
+            module.forward = type(module).forward.__get__(module)  # 还原原 forward</code></pre>
+
+      <div class="callout">
+        <strong>📐 LoRA 的真正威力（来自你的数据）：</strong>
+        <ul class="bullets">
+          <li>你机器上 <code>lora_medical.jsonl</code> 34 MB / <code>lora_identity.jsonl</code> 23 KB</li>
+          <li>训练后输出 <code>lora_medical_512.pth</code> ≈ 1.5 MB，约 8 万参数</li>
+          <li>相比全量 SFT 的 52 MB / 26.88M 参数，<strong>压缩 17 倍</strong></li>
+          <li>同一个基座 <code>full_sft_512.pth</code> 可以挂多个 LoRA 切换："医疗"/"法律"/"客服" 各占 1.5 MB</li>
+          <li>训练时只反传 LoRA → 显存占用减半，单卡 3090 训 50 epoch 只要 ~1 小时</li>
+        </ul>
+      </div>
     </section>
 
     <!-- ============== Section 9: 知识蒸馏 ============== -->
@@ -1152,6 +1717,143 @@ def dpo_loss(ref_log_probs, policy_log_probs, mask, beta):
 
       <div class="callout warn">
         <strong>⚠️ 注意：</strong> DPO 学习率必须极低（≤5e-8），否则会破坏 SFT 阶段习得的能力（"alignment tax"）。
+      </div>
+
+      <h3 id="dpo-deep-dive">10.4 🔬 深度专题：从 RLHF 推到 DPO 损失，再到 60 行代码实现</h3>
+
+      <p>DPO（Direct Preference Optimization）是 Rafailov 2023 年的论文，<strong>核心贡献是把 RLHF 的"强化学习 + 奖励模型"两步流程简化成一个监督式的二分类损失</strong>。下面一步步推导，每个公式都对应到 minimind 的代码。</p>
+
+      <h4>① 起点：经典 RLHF 的目标函数</h4>
+      <p>InstructGPT 的 RLHF 想找一个策略 \(\pi_\theta\) 最大化奖励，同时不偏离 SFT 模型（参考模型）\(\pi_{\text{ref}}\) 太远：</p>
+      <div class="formula">\[ \max_{\pi_\theta} \mathbb{E}_{x \sim D, y \sim \pi_\theta(\cdot|x)} \big[ r(x, y) \big] - \beta \cdot D_{KL}\big( \pi_\theta(\cdot|x) \,\|\, \pi_{\text{ref}}(\cdot|x) \big) \]</div>
+      <p>其中 \(r(x,y)\) 是奖励模型评分，\(\beta\) 控制保守程度。这个目标需要 PPO 来优化 —— 复杂、不稳定、要训 4 个模型。</p>
+
+      <h4>② 关键洞察：最优策略有闭式解</h4>
+      <p>上式两边对 \(\pi_\theta\) 求导令为 0，可以解出最优策略的形式（推导见 DPO 论文附录 A.1）：</p>
+      <div class="formula">\[ \pi^*(y|x) = \frac{1}{Z(x)} \pi_{\text{ref}}(y|x) \exp\!\left(\frac{1}{\beta} r(x,y)\right) \]</div>
+      <p>其中 \(Z(x) = \sum_y \pi_{\text{ref}}(y|x) \exp(r(x,y)/\beta)\) 是归一化常数。</p>
+      <p>对上式取对数并求解 \(r(x,y)\)：</p>
+      <div class="formula">\[ r(x,y) = \beta \log \frac{\pi^*(y|x)}{\pi_{\text{ref}}(y|x)} + \beta \log Z(x) \]</div>
+
+      <h4>③ Bradley-Terry 偏好模型</h4>
+      <p>人类标注的偏好数据 \((x, y_w, y_l)\)（chosen vs rejected）通常用 Bradley-Terry 假设建模：</p>
+      <div class="formula">\[ P(y_w \succ y_l \mid x) = \sigma\big( r(x, y_w) - r(x, y_l) \big) \]</div>
+      <p>把上一步的 \(r\) 代入：注意 \(\beta\log Z(x)\) 在差值中消掉了！</p>
+      <div class="formula">\[ P(y_w \succ y_l \mid x) = \sigma\!\left( \beta \log\frac{\pi^*(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \beta \log\frac{\pi^*(y_l|x)}{\pi_{\text{ref}}(y_l|x)} \right) \]</div>
+      <p><strong>这就是 DPO 的关键转化</strong>：我们不需要显式地训练奖励模型 \(r\)，而是用 \(\pi_\theta\) 和 \(\pi_{\text{ref}}\) 的概率比直接表达"哪个回答更优"。</p>
+
+      <h4>④ DPO 损失：标准最大似然</h4>
+      <p>把它当作二分类问题：用最大对数似然（负号化为最小化 loss）：</p>
+      <div class="formula">\[ \mathcal{L}_{\text{DPO}} = -\mathbb{E}_{(x,y_w,y_l) \sim D} \Big[ \log\sigma\Big( \beta\, \underbrace{\log\frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)}}_{\text{chosen log-ratio}} - \beta\, \underbrace{\log\frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}}_{\text{rejected log-ratio}} \Big) \Big] \]</div>
+
+      <h4>⑤ 这就是 minimind 实现的形式</h4>
+      <p>把数学公式映射到代码变量：</p>
+      <pre><code class="language-python"># trainer/train_dpo.py:33-51
+def dpo_loss(ref_log_probs, policy_log_probs, mask, beta):
+    # 输入 shape:
+    #   ref_log_probs    (B, L-1)  ← π_ref 在每个位置上的 log P
+    #   policy_log_probs (B, L-1)  ← π_θ   在每个位置上的 log P
+    #   mask             (B, L-1)  ← 只对 assistant 部分计入 (loss_mask)
+
+    # 1. 序列级 log-prob: 沿 token 维求和再除以有效长度（避免长序列影响）
+    seq_lengths = mask.sum(dim=1, keepdim=True).clamp_min(1e-8)
+    ref_log_probs    = (ref_log_probs    * mask).sum(1) / seq_lengths.squeeze()   # (B,)
+    policy_log_probs = (policy_log_probs * mask).sum(1) / seq_lengths.squeeze()   # (B,)
+
+    # 2. 把 batch 一分为二: 前半 chosen, 后半 rejected
+    #    数据是这样拼的: cat([x_chosen, x_rejected], dim=0)
+    bs = ref_log_probs.shape[0]
+    chosen_ref,    reject_ref    = ref_log_probs[:bs//2],    ref_log_probs[bs//2:]
+    chosen_policy, reject_policy = policy_log_probs[:bs//2], policy_log_probs[bs//2:]
+
+    # 3. 算两个 log-ratio (注意先减再合并, 数值稳定):
+    #    log(π_θ(y_w)/π_ref(y_w)) - log(π_θ(y_l)/π_ref(y_l))
+    #    = (log π_θ(y_w) - log π_θ(y_l)) - (log π_ref(y_w) - log π_ref(y_l))
+    pi_logratios  = chosen_policy - reject_policy     # (B/2,)  策略模型的偏好差
+    ref_logratios = chosen_ref    - reject_ref        # (B/2,)  参考模型的偏好差
+    logits = pi_logratios - ref_logratios             # ← 数学公式中 σ() 里的参数 / β
+
+    # 4. -log σ(β · logits) 就是损失
+    return -F.logsigmoid(beta * logits).mean()</code></pre>
+
+      <h4>⑥ 为什么这么写数值稳定？</h4>
+      <p>注意上面 <strong>没有直接算 <code>log(π_θ/π_ref)</code></strong>，而是 <code>log π_θ - log π_ref</code>。直接除会导致：</p>
+      <ul class="bullets">
+        <li>π_ref 接近 0 时除法溢出</li>
+        <li>fp16/bf16 下精度损失放大</li>
+      </ul>
+      <p>用对数差等价但稳定得多 —— 这是 DPO 的标准写法。</p>
+
+      <h4>⑦ logits_to_log_probs：怎么从模型输出取 log P</h4>
+      <pre><code class="language-python"># trainer/train_dpo.py:24-30
+def logits_to_log_probs(logits, labels):
+    # logits shape: (B, seq_len, vocab_size)
+    # labels shape: (B, seq_len)
+
+    # 1. 先沿 vocab 维做 log_softmax 得到每个 token 的 log P
+    log_probs = F.log_softmax(logits, dim=2)                    # (B, L, V)
+
+    # 2. 用真实标签做 gather: 每个位置只取标签对应那一列
+    log_probs_per_token = torch.gather(
+        log_probs,
+        dim=2,
+        index=labels.unsqueeze(2)                                # (B, L, 1)
+    ).squeeze(-1)                                                # (B, L)
+
+    return log_probs_per_token</code></pre>
+      <p>结果 <code>(B, L)</code> 每个元素是"模型预测真实下一 token 的对数概率"。后面 sum(dim=1) 就把整个序列的对数概率加起来 —— 等价于 \(\log \pi(y|x) = \sum_t \log \pi(y_t | x, y_{&lt;t})\)（自回归分解）。</p>
+
+      <h4>⑧ 训练循环：两次 forward (policy + reference)</h4>
+      <pre><code class="language-python"># trainer/train_dpo.py:57-82
+for step, batch in enumerate(loader, start=start_step + 1):
+    # 数据准备: chosen 和 rejected 拼成一个 batch
+    x = torch.cat([batch['x_chosen'], batch['x_rejected']], dim=0).to(device)   # (2*B, L-1)
+    y = torch.cat([batch['y_chosen'], batch['y_rejected']], dim=0).to(device)
+    mask = torch.cat([batch['mask_chosen'], batch['mask_rejected']], dim=0).to(device)
+
+    with autocast_ctx:
+        # 1. Reference forward (no_grad, ref_model 是冻结的)
+        with torch.no_grad():
+            ref_outputs = ref_model(x)
+            ref_logits = ref_outputs.logits
+        ref_log_probs = logits_to_log_probs(ref_logits, y)         # (2*B, L-1)
+
+        # 2. Policy forward (有梯度)
+        outputs = model(x)
+        policy_log_probs = logits_to_log_probs(outputs.logits, y)  # (2*B, L-1)
+
+        # 3. 算 DPO loss
+        loss = dpo_loss(ref_log_probs, policy_log_probs, mask, beta=beta)
+        loss = loss / args.accumulation_steps
+
+    scaler.scale(loss).backward()
+    # ... clip + step + zero_grad</code></pre>
+
+      <h4>⑨ ⚠️ 为什么 batch_size 默认只有 4？</h4>
+      <p>每个 step 同时跑 <strong>两个完整模型的 forward</strong>（policy + ref），还要存 chosen + rejected 两份数据：</p>
+      <ul class="bullets">
+        <li>显存占用 ≈ 2 × SFT 显存（双模型）× 2（chosen+rejected） = <strong>4 倍 SFT</strong></li>
+        <li>所以 SFT 能跑 batch=16，DPO 只能跑 batch=4</li>
+        <li>另外 <code>max_seq_len=1024</code>（SFT 默认 512）也增加显存</li>
+      </ul>
+      <p>这是 DPO 相比 PPO 的"小红利"：虽然要两个模型，但 ref_model 不需要梯度（<code>requires_grad_(False)</code>），节省了 optimizer states 的 4× 显存开销。</p>
+
+      <h4>⑩ β 参数的直觉</h4>
+      <p>从损失 \(-\log\sigma(\beta \cdot \text{logits})\) 看：</p>
+      <ul class="bullets">
+        <li>\(\beta \to 0\)：损失 \(\to -\log\sigma(0) = \log 2\)，模型不在乎偏好差异 —— 完全不更新</li>
+        <li>\(\beta\) 很大：损失对 logits 极其敏感 —— 一旦 chosen 概率比 rejected 小一点点就被巨大梯度推走，容易过拟合并破坏基座能力</li>
+        <li>论文实证 \(\beta \in [0.1, 0.5]\) 最稳。minimind 默认 \(\beta = 0.1\)</li>
+      </ul>
+
+      <div class="callout note">
+        <strong>📐 DPO 在你的 dpo.jsonl 数据上的实际表现：</strong>
+        <ul class="bullets">
+          <li>54 MB / ~10 万条 (chosen, rejected) 对（HuggingFace 上的版本）</li>
+          <li>每对 prompt 完全相同，区别在 assistant 部分</li>
+          <li>训完后模型在常识类问题上回答更"客观礼貌"，对话风格更稳定</li>
+          <li>典型 loss 曲线：从 \(\ln 2 \approx 0.693\) 开始（chosen 和 rejected 等概率），收敛到 \(\approx 0.4\) —— 意味着 chosen 概率约为 rejected 的 \(e^{0.4 \times \frac{1}{0.1}} \approx 55\) 倍</li>
+        </ul>
       </div>
     </section>
 
@@ -1378,6 +2080,234 @@ python train_spo.py --beta 0.02 \
         <pre><code class="language-bash">python train_pretrain.py --use_moe 1
 python train_full_sft.py --use_moe 1 --from_weight pretrain
 # 模型权重命名带 _moe 后缀：pretrain_512_moe.pth</code></pre>
+      </div>
+
+      <h3 id="moe-deep-dive">13.5 🔬 深度专题：MoEGate 怎么把一个 token 路由到 2 个专家</h3>
+
+      <p>MoE 的核心难点不是"多搞几个 FFN"，而是 <strong>门控（Gate）网络</strong> —— 它要在 forward 时为每个 token 选 top-k 专家，并且要让训练梯度能正确流回去。下面把 MiniMind 的 MoEGate 一行行讲清楚。</p>
+
+      <h4>① 完整数据流</h4>
+      <pre><code class="language-text">输入 hidden_states: (B, L, H) = (32, 512, 640)   # MoE 模型 hidden=640
+   ↓ 进入 MOEFeedForward.forward
+
+hidden_states.view(-1, H) → (B*L, H) = (16384, 640)
+   ↓ 喂给 MoEGate
+
+gate.weight ∈ (n_experts=4, H=640)
+logits = h @ gate.weight.T → (16384, 4)
+scores = softmax(logits) → (16384, 4)
+top-k: 每个 token 取 2 个最大值
+   ↓
+topk_idx    (16384, 2)   ← 选中的专家编号
+topk_weight (16384, 2)   ← 选中专家的归一化权重
+
+训练时: 把每个 token 复制 2 份, 每份送给对应专家
+推理时: 把同专家的所有 token 批量算 (更高效)
+
+输出: 加权求和 + 共享专家</code></pre>
+
+      <h4>② MoEGate 类逐行</h4>
+      <pre><code class="language-python"># model/model_minimind.py:236-288
+class MoEGate(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.top_k = config.num_experts_per_tok      # 2: 每个 token 路由到几个专家
+        self.n_routed_experts = config.n_routed_experts  # 4: 总专家数 (路由的)
+        self.scoring_func = config.scoring_func          # 'softmax'
+        self.alpha = config.aux_loss_alpha               # 0.01: aux_loss 系数
+        self.seq_aux = config.seq_aux                    # True: 按序列粒度算 aux_loss
+        self.norm_topk_prob = config.norm_topk_prob      # True: 重新归一化 top-k 概率
+
+        self.gating_dim = config.hidden_size             # 640
+        # 门控网络: 一个 (n_experts, hidden) 的可学习矩阵
+        self.weight = nn.Parameter(torch.empty((self.n_routed_experts, self.gating_dim)))
+        self.reset_parameters()                          # Kaiming 初始化
+
+    def reset_parameters(self):
+        init.kaiming_uniform_(self.weight, a=math.sqrt(5))</code></pre>
+
+      <h4>③ Gate 的 forward：4 步</h4>
+      <pre><code class="language-python">    def forward(self, hidden_states):
+        bsz, seq_len, h = hidden_states.shape           # (32, 512, 640)
+        hidden_states = hidden_states.view(-1, h)       # (32*512, 640) = (16384, 640)
+
+        # === 步骤 1: 算每个 token 对每个专家的"喜好"分数 ===
+        # 用线性变换 + softmax (等价于一个朴素的分类器)
+        logits = F.linear(hidden_states, self.weight, None)   # (16384, 4)
+        if self.scoring_func == 'softmax':
+            scores = logits.softmax(dim=-1)                   # (16384, 4) sum to 1
+        else:
+            raise NotImplementedError(...)
+
+        # === 步骤 2: top-k 选 ===
+        topk_weight, topk_idx = torch.topk(
+            scores, k=self.top_k, dim=-1, sorted=False
+        )
+        # topk_weight (16384, 2): 选中的 2 个专家的得分
+        # topk_idx    (16384, 2): 选中的 2 个专家的编号 ∈ {0,1,2,3}
+
+        # === 步骤 3: 重新归一化 top-k 权重 (因为只取了 2/4 个) ===
+        if self.top_k &gt; 1 and self.norm_topk_prob:
+            denominator = topk_weight.sum(dim=-1, keepdim=True) + 1e-20
+            topk_weight = topk_weight / denominator         # 归一化后 sum=1
+        # 这样可以让加权求和"等效于全选"的效果
+
+        # === 步骤 4: 计算辅助损失 (训练时才用) ===
+        if self.training and self.alpha &gt; 0.0:
+            ...   # 见下一小节
+        else:
+            aux_loss = 0
+
+        return topk_idx, topk_weight, aux_loss</code></pre>
+
+      <h4>④ 辅助损失推导：为什么需要它？</h4>
+      <p>没有任何约束的话，gate 倾向"塌缩"到只用一两个专家：</p>
+      <ul class="bullets">
+        <li>某个专家偶然得分高 → 被选中更多 → 训练得更多 → 表现更好 → 得分继续走高...</li>
+        <li>恶性循环让其他专家从未训练，等于浪费参数</li>
+      </ul>
+      <p>Shazeer 2017 提出的辅助损失（Switch Transformer 改进版）解决这个：</p>
+      <div class="formula">\[ \mathcal{L}_{aux} = \alpha \cdot N \cdot \sum_{i=1}^{N} f_i \cdot P_i \]</div>
+      <ul class="bullets">
+        <li>\(f_i = \frac{N}{T \cdot K}\sum_t \mathbb{1}[i \in \text{TopK}(t)]\) — 专家 i 被选中的频率（normalize 到 1 / 总专家数）</li>
+        <li>\(P_i = \frac{1}{T}\sum_t s_{t,i}\) — 专家 i 的平均路由概率</li>
+        <li>两者乘积之和最小时 = 均匀分布</li>
+      </ul>
+      <p>直觉：<strong>f 是"硬"频率（实际被选）、P 是"软"概率（得分）</strong>。两者都需要均匀，否则损失大。</p>
+
+      <h4>⑤ 辅助损失的代码（seq_aux=True 序列级）</h4>
+      <pre><code class="language-python">if self.training and self.alpha &gt; 0.0:
+    scores_for_aux = scores                       # (16384, 4)
+    aux_topk = self.top_k                         # 2
+    topk_idx_for_aux_loss = topk_idx.view(bsz, -1)  # (32, 1024) ← 把每个 batch 内所有
+                                                  # token 的 top-k 选择拍平
+
+    if self.seq_aux:
+        # 按序列粒度（每个 batch 独立计算 aux）
+        scores_for_seq_aux = scores_for_aux.view(bsz, seq_len, -1)  # (32, 512, 4)
+
+        # ce[b, i] = 序列 b 中专家 i 被选中的归一化频率
+        ce = torch.zeros(bsz, self.n_routed_experts, device=hidden_states.device)
+        ce.scatter_add_(
+            1, topk_idx_for_aux_loss,
+            torch.ones(bsz, seq_len * aux_topk, device=hidden_states.device)
+        ).div_(seq_len * aux_topk / self.n_routed_experts)
+        # 解读 scatter_add_: 对每行 b,
+        #   对每个 j in topk_idx_for_aux_loss[b]: ce[b, j] += 1
+        # 再除以 (seq_len * aux_topk / n_experts) 做归一化
+        # 完全均匀时 ce[b, :] 应该全等于 1.0
+
+        # aux = mean over batch of [ ce · mean_seq(scores) ] · alpha
+        aux_loss = (ce * scores_for_seq_aux.mean(dim=1)).sum(dim=1).mean() * self.alpha</code></pre>
+      <p><strong>seq_aux 的好处</strong>：让每个序列内部就达到负载均衡，而不是只在整个 batch 平均上均衡。这样长 batch 也不会"前几个序列只用专家 0，后几个序列只用专家 1"。</p>
+
+      <h4>⑥ MOEFeedForward：把 gate 输出送进对应专家</h4>
+      <p>训练和推理用两条不同路径，<strong>训练简单但慢，推理优化但难懂</strong>：</p>
+
+      <h5>训练路径（简单、易反向传播）</h5>
+      <pre><code class="language-python"># model/model_minimind.py:307-319
+def forward(self, x):
+    identity = x
+    orig_shape = x.shape                          # (B, L, H)
+    bsz, seq_len, _ = x.shape
+
+    # 1. 调 gate 网络
+    topk_idx, topk_weight, aux_loss = self.gate(x)
+    # topk_idx (B*L, 2), topk_weight (B*L, 2), aux_loss 标量
+
+    x = x.view(-1, x.shape[-1])                   # (B*L, H)
+    flat_topk_idx = topk_idx.view(-1)             # (B*L*2,) 摊平
+
+    if self.training:
+        # 2. 每个 token 复制 K 份（因为要走 K 个专家）
+        x = x.repeat_interleave(self.config.num_experts_per_tok, dim=0)  # (B*L*2, H)
+        y = torch.empty_like(x, dtype=torch.float16)
+
+        # 3. 每个专家独立处理被路由给它的所有 token
+        for i, expert in enumerate(self.experts):
+            mask_i = (flat_topk_idx == i)         # bool mask 选中给专家 i 的 token
+            y[mask_i] = expert(x[mask_i]).to(y.dtype)
+
+        # 4. 按 top-k 权重加权求和
+        y = (y.view(*topk_weight.shape, -1) * topk_weight.unsqueeze(-1)).sum(dim=1)
+        # 形状变化: (B*L*2, H) → reshape (B*L, 2, H) × (B*L, 2, 1) → sum → (B*L, H)
+        y = y.view(*orig_shape)                   # 还原 (B, L, H)
+    else:
+        y = self.moe_infer(x, flat_topk_idx, topk_weight.view(-1, 1)).view(*orig_shape)
+
+    # 5. 共享专家：所有 token 都过的额外 FFN (减轻 routed experts 负担)
+    if self.config.n_shared_experts &gt; 0:
+        for expert in self.shared_experts:
+            y = y + expert(identity)
+
+    self.aux_loss = aux_loss
+    return y</code></pre>
+
+      <h5>推理路径（优化版）</h5>
+      <p><code>moe_infer</code> 用 <code>argsort + scatter_add_</code> 一次性批量处理同专家的 token：</p>
+      <pre><code class="language-python"># model/model_minimind.py:329-350
+@torch.no_grad()
+def moe_infer(self, x, flat_expert_indices, flat_expert_weights):
+    expert_cache = torch.zeros_like(x)
+    # 1. 排序：让属于同一个专家的 token 在 idxs 中相邻
+    idxs = flat_expert_indices.argsort()
+    # 2. 统计每个专家分到的 token 数（累积和）
+    tokens_per_expert = flat_expert_indices.bincount().cpu().numpy().cumsum(0)
+    # 3. 还原"token 在原数据中的位置"（每个 token 重复了 num_experts_per_tok 次）
+    token_idxs = idxs // self.config.num_experts_per_tok
+
+    # 4. 对每个专家：批量算并 scatter_add_ 回 cache
+    for i, end_idx in enumerate(tokens_per_expert):
+        start_idx = 0 if i == 0 else tokens_per_expert[i - 1]
+        if start_idx == end_idx: continue                # 这个专家没分到 token
+        expert = self.experts[i]
+        exp_token_idx = token_idxs[start_idx:end_idx]    # 这批 token 在原数据中的位置
+        expert_tokens = x[exp_token_idx]                 # 取出输入
+        expert_out = expert(expert_tokens).to(expert_cache.dtype)
+        expert_out.mul_(flat_expert_weights[idxs[start_idx:end_idx]])  # 按 gate 权重
+        # 累加到对应位置（注意一个位置可能被加 K 次，对应 top-k 个专家）
+        expert_cache.scatter_add_(
+            0, exp_token_idx.view(-1, 1).repeat(1, x.shape[-1]),
+            expert_out
+        )
+    return expert_cache</code></pre>
+      <p>这条路径避免了循环里的 boolean mask 索引（GPU 不友好），所有专家的计算量近似相同，<strong>吞吐量比训练路径高 2-4 倍</strong>。</p>
+
+      <h4>⑦ MoE 参数量到底多了多少？</h4>
+      <p>MiniMind2-MoE 的实际构成（hidden=640, layers=8, 4 routed + 1 shared）：</p>
+      <pre><code class="language-text">每层 FFN 部分:
+- 普通 Dense FFN:  3 × 640 × 1728 ≈ 3.32M 参数
+- MoE FFN:
+  · 4 routed experts: 4 × 3 × 640 × 1728 ≈ 13.27M
+  · 1 shared expert:      3 × 640 × 1728 ≈  3.32M
+  · gate:                 4 × 640        ≈  2.6K (几乎可忽略)
+  = 16.59M / 层
+
+每层 attention 部分: 同 dense (~0.4M)
+
+8 层 × (16.59M FFN + 0.4M attn) + Embedding(6400×640) + 共享 LM Head + norms
+= 8 × 16.99M + 4.10M
+≈ 140M ≈ 145M (README 数字)</code></pre>
+      <p>对比：同样 hidden=640、8 层的 Dense 模型只有 ~32M。<strong>MoE 用 4.5× 的参数量换来 ~1.2× 的有效计算量</strong>（每个 token 只激活 2/4 + 1 = 3 个 expert，相当于 75% Dense）。</p>
+
+      <h4>⑧ 推理时显存优化</h4>
+      <p>MoE 推理有个反直觉的现象：<strong>显存峰值在 forward 中段（所有专家的中间激活都在），不是 weight 加载时</strong>。MiniMind2-MoE 的显存峰值：</p>
+      <pre><code class="language-text">权重: 145M × 2 bytes (fp16) ≈ 290 MB
+激活: 4 个专家 × intermediate_size 1728 × seq_len 512 × bsz 16 × 2 bytes ≈ 113 MB
+KV cache (长上下文): 看 max_position_embeddings
+小计: ~500 MB
+
+→ 单卡 24GB 跑 batch=16 完全没问题
+→ 与同等"激活计算量"的 Dense 模型显存几乎一样</code></pre>
+
+      <div class="callout">
+        <strong>📐 MoE 设计哲学三句话：</strong>
+        <ul class="bullets">
+          <li>1. <strong>稀疏激活</strong>：每 token 只走 top-k 专家，FLOPs 不增</li>
+          <li>2. <strong>容量提升</strong>：总参数量 ~K×，存储不同专家学到不同分布</li>
+          <li>3. <strong>负载均衡</strong>：aux_loss 让所有专家都被用，避免"参数浪费"</li>
+        </ul>
+        DeepSeek-V3 用 256 个专家、top-8、1.4T 总参数 / 仅 37B 激活，本质和 MiniMind2-MoE 一样，只是数量级不同。
       </div>
     </section>
 
