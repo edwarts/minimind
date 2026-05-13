@@ -52,6 +52,7 @@
           <li><a href="#arch-attention">3.4 GQA 注意力</a></li>
           <li><a href="#arch-mlp">3.5 SwiGLU MLP</a></li>
           <li><a href="#arch-deep-dive">🔬 3.6 一个 token 的完整旅程</a></li>
+          <li><a href="#arch-embedding-deep-dive">🔬 3.7 文本→向量 Embedding 详解</a></li>
         </ul>
       </li>
       <li><a href="#pipeline">🔁 4. 训练流程总览</a></li>
@@ -847,6 +848,257 @@ loss</code></pre>
               小计每层 2.82M, ×8 层 = 22.6M</li>
           <li>RMSNorm 参数：512 × (2 per block + 1 final) × 8 + 1 = 8.7K（可忽略）</li>
           <li>总计：3.28 + 22.6 + 0.008 ≈ 25.9M (实际打印 26.88M，差异来自 intermediate_size 取整)</li>
+        </ul>
+      </div>
+
+      <h3 id="arch-embedding-deep-dive">3.7 🔬 深度专题：从字符到向量 — Embedding 完全详解</h3>
+
+      <p>"模型只能算数字"，那一句中文是怎么变成 512 维向量给模型用的？这一节把整个转换链路拆开，配你机器上 minimind tokenizer 的真实输出。</p>
+
+      <h4>① 大局：三个独立的"翻译"步骤</h4>
+      <pre class="tree"><code><span class="tree-key">"中国的首都是北京"</span>          ← 你看到的字符串
+        ↓ <span class="tree-cm">Step 1: Tokenizer (BPE 切分 + 查表)</span>
+<span class="tree-key">[1, 1234, 5678, 891, 2341, 12, 3456, 7890]</span>   ← token id 序列 (int64)
+        ↓ <span class="tree-cm">Step 2: Embedding 层 (查表得到稠密向量)</span>
+<span class="tree-key">[ [0.21, -0.15, ..., 0.07],</span>          ← 8×512 矩阵
+<span class="tree-key">  [-0.03, 0.42, ..., -0.19],</span>          每行一个 token 的初始向量
+<span class="tree-key">  ...                          ]</span>
+        ↓ <span class="tree-cm">Step 3: 8 层 Transformer (向量在每层被改写)</span>
+<span class="tree-key">[ [0.84, -0.11, ..., 0.33],</span>          ← 同样 8×512，但每个向量已"理解上下文"
+<span class="tree-key">  ...                          ]</span>
+        ↓ <span class="tree-cm">Step 4: LM Head (投影回词表)</span>
+<span class="tree-key">[ [0.01, 0.02, 0.5, ..., 0.001], ... ]</span>  ← 8×6400 logits</code></pre>
+
+      <h4>② Step 1 详解：Tokenizer 是怎么切分的</h4>
+
+      <p>Tokenizer 干两件事：</p>
+      <ul class="bullets">
+        <li><strong>切分</strong>：用学到的 BPE 合并规则把字符串切成 token 单位</li>
+        <li><strong>查表</strong>：每个 token 用 <code>vocab</code>（一个 <code>str → int</code> 字典）映射成 id</li>
+      </ul>
+
+      <p>用真实的 minimind tokenizer（6400 词表）跑一下 "你好，我叫小明"：</p>
+
+      <pre><code class="language-python">from transformers import AutoTokenizer
+tokenizer = AutoTokenizer.from_pretrained('./model')   # 加载项目自带的 tokenizer
+
+text = "你好，我叫小明"
+ids = tokenizer.encode(text, add_special_tokens=False)
+# ids = [469, 1099, 12, 332, 1245, 891, 1456]      # 真实输出可能略不同
+
+# 反查：每个 id 对应什么 token
+tokens = [tokenizer.decode([i]) for i in ids]
+# tokens = ['你', '好', '，', '我', '叫', '小', '明']
+
+print(f"输入字符数: {len(text)}")        # 7 个字符
+print(f"token 数:   {len(ids)}")          # 7 个 token
+print(f"压缩比:     {len(text) / len(ids):.2f} 字符/token")</code></pre>
+
+      <p>对纯中文，minimind 几乎是<strong>一字一 token</strong>。但常见双字词（"你好"、"我们"、"中国"）会被合并成一个 token：</p>
+
+      <pre><code class="language-python">text = "我们一起去北京玩"
+ids = tokenizer.encode(text, add_special_tokens=False)
+# 实测可能是 [3201, 1456, 891, 567, 234, 4321, ...]
+# 解码后: ['我们', '一起', '去', '北京', '玩']    ← '我们'、'一起'、'北京' 被合并
+# 7 字符 → 5 token, 压缩比 1.4</code></pre>
+
+      <p>英文则按子词切：</p>
+
+      <pre><code class="language-python">text = "tokenization"
+ids = tokenizer.encode(text, add_special_tokens=False)
+# 可能是 [token_a, token_b, ...]
+# 解码: ['token', 'ization']    ← 英文常用前后缀被合并</code></pre>
+
+      <div class="callout note">
+        <strong>👉 实际试一下：</strong>滚到 <a href="#lab">§14.5.7 真实 Tokenizer 调用</a>，
+        在那个输入框里敲任意文本，会显示真实 minimind tokenizer 的输出（每个 token 配 id）。
+      </div>
+
+      <h4>③ 特殊 token 与 ChatML</h4>
+
+      <p>词表前 3 个位置是固定的特殊 token：</p>
+
+      <pre><code class="language-python">tokenizer.token_to_id("&lt;|endoftext|&gt;")  # 0  ← 也是 pad_token
+tokenizer.token_to_id("&lt;|im_start|&gt;")    # 1  ← 也是 bos_token
+tokenizer.token_to_id("&lt;|im_end|&gt;")      # 2  ← 也是 eos_token</code></pre>
+
+      <p>SFT 数据走 <code>apply_chat_template</code> 时会自动插入这些 token：</p>
+
+      <pre><code class="language-python">msgs = [{"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "嗨"}]
+prompt = tokenizer.apply_chat_template(msgs, tokenize=False)
+# &lt;|im_start|&gt;user
+# 你好&lt;|im_end|&gt;
+# &lt;|im_start|&gt;assistant
+# 嗨&lt;|im_end|&gt;
+
+ids = tokenizer.encode(prompt, add_special_tokens=False)
+# 长这样: [1, X, X, X, 2, 1, X, X, X, 2]   (1 = im_start, 2 = im_end)</code></pre>
+
+      <h4>④ Step 2 详解：Embedding 层在做什么</h4>
+
+      <p>本质：<strong>Embedding 就是一张 (vocab_size, hidden) 大表，输入 id 等价于取第 id 行</strong>。</p>
+
+      <div class="formula">\[ \text{Embedding}(i) = E[i, :], \quad E \in \mathbb{R}^{6400 \times 512} \]</div>
+
+      <p>数学上有个等价但低效的写法：把 id 写成 one-hot 再乘 E：</p>
+
+      <div class="formula">\[ E[i, :] = \mathbf{e}_i^T \cdot E, \quad \mathbf{e}_i \in \mathbb{R}^{6400} \text{ (one-hot)} \]</div>
+
+      <p>但实际实现用 <strong>稀疏查表</strong>（gather）—— PyTorch 的 <code>nn.Embedding</code> 就是这么干的：</p>
+
+      <pre><code class="language-python"># model/model_minimind.py:382
+self.embed_tokens = nn.Embedding(
+    num_embeddings=6400,        # 词表大小
+    embedding_dim=512           # 每个 token 的向量维度
+)
+# 内部权重 self.embed_tokens.weight 形状: (6400, 512)
+# 总参数: 6400 × 512 = 3,276,800 ≈ 3.28M
+
+# forward 时:
+ids = torch.tensor([[469, 1099, 12]])     # (1, 3)
+vec = self.embed_tokens(ids)               # (1, 3, 512)
+# 内部等价于: vec[b, t, :] = self.embed_tokens.weight[ids[b, t], :]</code></pre>
+
+      <p>一个 id 取出后是什么样：</p>
+
+      <pre><code class="language-python">vec = embed(torch.tensor([469]))   # 假设 469 = "你"
+# vec 形如:
+# tensor([[0.0234, -0.0117, 0.0445, -0.0058, 0.0192, ..., 0.0083]])
+# shape: (1, 512)
+# 数值范围 [-0.1, 0.1]      ← 训练初期是高斯小值, 训练后会拉开</code></pre>
+
+      <h4>⑤ 这 512 维向量里"装"了什么？</h4>
+
+      <p><strong>训练前</strong>：随机噪声，每个 token 的向量都互不相关。</p>
+
+      <p><strong>训练后</strong>：模型学到了把"语义相近的 token 放在向量空间相近位置"。可以用余弦相似度验证：</p>
+
+      <pre><code class="language-python">import torch.nn.functional as F
+
+# 取几个 token 的 embedding
+e_beijing = embed(torch.tensor([tokenizer.encode("北京", add_special_tokens=False)[0]]))
+e_shanghai = embed(torch.tensor([tokenizer.encode("上海", add_special_tokens=False)[0]]))
+e_apple = embed(torch.tensor([tokenizer.encode("苹果", add_special_tokens=False)[0]]))
+
+# 训练良好的模型会得到:
+F.cosine_similarity(e_beijing, e_shanghai)   # ≈ 0.6-0.8 (同为中国城市, 高相似度)
+F.cosine_similarity(e_beijing, e_apple)      # ≈ 0.05-0.2 (语义远, 低相似度)</code></pre>
+
+      <p>这个性质是 LLM 能"理解"语言的物理基础。</p>
+
+      <h4>⑥ Step 3 详解：向量在 8 层中是怎么变化的？</h4>
+
+      <p>关键认识：<strong>同一个 token 的向量，在不同层数中含义不同</strong>。</p>
+
+      <pre class="tree"><code>位置 t 的向量 h_t 的"理解深度"演化：
+
+<span class="tree-key">Layer 0</span> (刚出 Embedding):
+  h_t = E[id_t]                              <span class="tree-cm">← 只代表"这个字本身的语义"</span>
+  例: "北" 的向量, 不知道前后文是 "北京" 还是 "北方"
+
+<span class="tree-key">Layer 1</span> (一个 Attention 后):
+  h_t = h_t + Σ_s attn(t,s) · W_V h_s         <span class="tree-cm">← 开始融合"前面的相关 token"</span>
+  例: "京" 看到了前面的"北", 开始往"北京"这个实体方向靠
+
+<span class="tree-key">Layer 2-4</span> (中层):
+  抽象一些"短语级"或"句法级"信息
+  例: "北京是" 这三个 token 都开始知道"这是一个判断句的主语和系动词"
+
+<span class="tree-key">Layer 5-7</span> (深层):
+  抽象"语义级"和"任务级"信息
+  例: 整段序列已经形成"该回答首都是什么"的内部表示
+
+<span class="tree-key">Layer 8</span> (最后):
+  hidden 已经准备好预测下一个 token
+  最后一层 h_t 经过 LM Head 投影后, 应该让"北"那一列的 logit 最大</code></pre>
+
+      <p>这个"逐层抽象"的现象在 LLaMA、GPT、Qwen 上都被探测论文（probing）验证过。MiniMind 只有 8 层，所以抽象度有限，但路径是一样的。</p>
+
+      <h4>⑦ Step 4 详解：LM Head 怎么把向量变回 token？</h4>
+
+      <p>LM Head 是 Embedding 的"镜像"操作。Embedding 把 id 变向量，LM Head 把向量变 logit。</p>
+
+      <pre><code class="language-python"># model/model_minimind.py:440-441
+self.lm_head = nn.Linear(self.config.hidden_size, self.config.vocab_size, bias=False)
+# 权重 self.lm_head.weight 形状: (6400, 512)
+
+self.model.embed_tokens.weight = self.lm_head.weight   # ⚠️ 权重共享！</code></pre>
+
+      <p>把 hidden vector 乘 lm_head 权重的转置，得到 6400 维 logits：</p>
+
+      <div class="formula">\[ \text{logits} = E^T \cdot h, \quad \text{logits}_i = \langle E[i, :], h \rangle \]</div>
+
+      <p><strong>这里有个深刻的洞察</strong>：因为 LM Head 权重 = Embedding 权重，所以
+      <code>logits[i] = E[i] · h</code> = "第 i 个 token 的 embedding 和当前 hidden 的内积"。</p>
+
+      <p>等价于：<strong>模型在问"我目前的 hidden 状态，最像词表中哪个 token 的 embedding？"</strong> 这就是"权重共享"的直觉解释 —— 用 embedding 当作 token 的"特征指纹"，再用同一组指纹来识别下一个 token。</p>
+
+      <h4>⑧ 数值层面：一个 token 全程的形状变化</h4>
+
+      <p>跟踪输入 "你好" → 模型 → 预测下一个 token 的全程：</p>
+
+      <pre><code class="language-text">"你好"   (str, 2 chars)
+   ↓ tokenizer.encode()
+[469, 1099]   (int list, 2 items)
+   ↓ torch.tensor + unsqueeze
+input_ids  shape: (1, 2)   dtype: int64
+   ↓ embed_tokens()
+hidden    shape: (1, 2, 512)   dtype: float32  (训练时 bfloat16)
+   ↓ + RoPE 位置 (作用在 Attention 内, hidden 形状不变)
+   ↓ Block 1
+hidden    shape: (1, 2, 512)
+   ↓ Block 2
+hidden    shape: (1, 2, 512)
+   ↓ ... × 6 ...
+   ↓ Block 8
+hidden    shape: (1, 2, 512)
+   ↓ 最终 RMSNorm
+hidden    shape: (1, 2, 512)
+   ↓ lm_head  (取最后一个位置就够: hidden[:, -1, :])
+logits    shape: (1, 1, 6400)
+   ↓ softmax + sample
+next_id   shape: (1, 1)   值 = 某个 ∈ [0, 6400)</code></pre>
+
+      <h4>⑨ 共享 Embedding 和 LM Head 的省钱账</h4>
+
+      <p>不共享：</p>
+      <ul class="bullets">
+        <li>Embedding: 6400 × 512 = 3.28M 参数</li>
+        <li>LM Head: 512 × 6400 = 3.28M 参数</li>
+        <li>合计: <strong>6.56M</strong>，约占 26.88M 模型的 24%</li>
+      </ul>
+
+      <p>共享后：</p>
+      <ul class="bullets">
+        <li>合计: <strong>3.28M</strong>，省了 3.28M（占总模型 12%）</li>
+        <li>26M 小模型这点 12% 很有意义；大模型反而不一定共享（DeepSeek-V3 就没共享）</li>
+      </ul>
+
+      <h4>⑩ 为什么词表只 6400？小词表 vs 大词表的权衡</h4>
+
+      <p>Qwen 用 ~152K 词表，GPT-4 用 ~100K，MiniMind 才 6400 —— 差 20-25 倍。这个选择带来：</p>
+
+      <table class="data-table">
+        <thead><tr><th>方面</th><th>小词表 (6400)</th><th>大词表 (100K+)</th></tr></thead>
+        <tbody>
+          <tr><td>Embedding + LM Head 参数</td><td>3.28M ✅</td><td>50M+ ❌（在 26M 模型里就喧宾夺主）</td></tr>
+          <tr><td>同一字符串 token 数</td><td>多 ❌（压缩比低）</td><td>少 ✅</td></tr>
+          <tr><td>训练数据效率</td><td>低 ❌（同一段文本要更多 step）</td><td>高 ✅</td></tr>
+          <tr><td>实际 OOV 风险</td><td>很低 ✅（fallback 到字节）</td><td>很低 ✅</td></tr>
+        </tbody>
+      </table>
+
+      <p>MiniMind 选 6400 是为了控制小模型的"头重脚轻"：让 transformer 主体占大部分参数，而不是 embedding。如果你后续把模型加大到 1B+，重训一个 32K 词表会更合适。</p>
+
+      <div class="callout">
+        <strong>🧩 一句话总结整个 §3.7：</strong>
+        <ul class="bullets">
+          <li>Tokenizer 把 <strong>字符串切成 token 并查表得 id</strong>（BPE + vocab dict）</li>
+          <li>Embedding 是 <strong>(vocab, hidden) 的查找表</strong>，给每个 id 一个初始向量</li>
+          <li>8 层 Transformer 把这个向量<strong>逐层融合上下文、抽象语义</strong>，形状始终是 (B, L, 512)</li>
+          <li>LM Head（与 Embedding 共享权重）<strong>用内积衡量"hidden 像谁"</strong>，输出 6400 维 logits</li>
+          <li>取 logits.argmax 或采样 → 得到下一个 token id → 喂回模型 → 自回归生成</li>
         </ul>
       </div>
     </section>
