@@ -64,6 +64,12 @@ Write-Host "  server.py : $ServerScript" -ForegroundColor DarkGray
 Write-Host "  URL       : http://localhost:$Port" -ForegroundColor Yellow
 Write-Host ""
 
+# ------ force UTF-8 for any Python subprocess we launch ------
+# Without this, training scripts that print Chinese crash on Windows
+# because Python uses cp1252/cp936 for piped stdout by default.
+$env:PYTHONIOENCODING = "utf-8"
+$env:PYTHONUTF8 = "1"
+
 # ------ activate venv into this shell ------
 & $ActivateScript
 

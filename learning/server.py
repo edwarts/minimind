@@ -414,6 +414,21 @@ def _enqueue_output(stream, q):
     stream.close()
 
 
+def _utf8_subprocess_env() -> dict:
+    """Build an env dict that forces UTF-8 stdout/stderr in child Python.
+
+    Windows Python defaults to the OS ANSI codepage (cp1252/cp936) when
+    stdout is piped, so any Chinese print() crashes with UnicodeEncodeError.
+    These two flags force Python to use UTF-8 unconditionally:
+      - PYTHONIOENCODING=utf-8    : applies to stdin/stdout/stderr
+      - PYTHONUTF8=1              : enables Python's UTF-8 mode (PEP 540)
+    """
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 @app.route("/api/train/start", methods=["POST"])
 def train_start():
     with APP_STATE["train_lock"]:
@@ -435,7 +450,7 @@ def train_start():
         try:
             proc = subprocess.Popen(
                 cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                bufsize=1
+                bufsize=1, env=_utf8_subprocess_env()
             )
             q = queue.Queue()
             t = threading.Thread(target=_enqueue_output, args=(proc.stdout, q), daemon=True)
@@ -498,7 +513,10 @@ def finance_build():
 
     try:
         # 同步运行（通常几秒内完成）
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=180,
+            encoding="utf-8", errors="replace", env=_utf8_subprocess_env()
+        )
         return jsonify({
             "ok": result.returncode == 0,
             "cmd": " ".join(cmd),

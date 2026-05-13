@@ -36,8 +36,14 @@ if ($MyInvocation.InvocationName -ne ".") {
 
 & $ActivateScript
 
+# Force UTF-8 for Python stdout/stderr (avoids cp1252 UnicodeEncodeError
+# when training scripts print Chinese to a piped or redirected stream).
+$env:PYTHONIOENCODING = "utf-8"
+$env:PYTHONUTF8 = "1"
+
 Write-Host ""
 Write-Host "[OK] venv activated in current session." -ForegroundColor Green
+Write-Host "[OK] PYTHONIOENCODING=utf-8 set (for Chinese print() output)" -ForegroundColor Green
 Write-Host "     Commands now go through the venv:" -ForegroundColor DarkGray
 Write-Host "       python eval_llm.py --weight full_sft" -ForegroundColor Yellow
 Write-Host "       cd trainer; python train_pretrain.py" -ForegroundColor Yellow
