@@ -1267,6 +1267,12 @@ function labBindUI() {
   // 训练
   document.getElementById('labTrainStart')?.addEventListener('click', labTrainStart);
   document.getElementById('labTrainStop')?.addEventListener('click', labTrainStop);
+  ['labTrainStage', 'labTrainVariant', 'labTrainArgs'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', labRefreshTrainSummary);
+    if (el) el.addEventListener('change', labRefreshTrainSummary);
+  });
+  labRefreshTrainSummary();
 
   // Tokenizer
   document.getElementById('labTokBtn')?.addEventListener('click', labTokenize);
@@ -1507,12 +1513,110 @@ function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 }
 
+/* ----- 训练: 模型变体配置 ----- */
+const TRAIN_VARIANTS = {
+  small: {
+    label: 'MiniMind2-Small (26M)',
+    hidden_size: 512, num_hidden_layers: 8, use_moe: 0,
+    weight_suffix: '_512',
+    // 估算训练时间 (单 3090)，来自 README
+    hours: { pretrain: 1.1, sft: 1, lora: 1, distillation: 4.6, dpo: 6, reason: 7.5, ppo: 8, grpo: 6, spo: 5 }
+  },
+  base: {
+    label: 'MiniMind2 (104M)',
+    hidden_size: 768, num_hidden_layers: 16, use_moe: 0,
+    weight_suffix: '_768',
+    hours: { pretrain: 3.9, sft: 3.3, lora: 3, distillation: 15, dpo: 20, reason: 25, ppo: 28, grpo: 22, spo: 18 }
+  },
+  moe: {
+    label: 'MiniMind2-MoE (145M)',
+    hidden_size: 640, num_hidden_layers: 8, use_moe: 1,
+    weight_suffix: '_640_moe',
+    hours: { pretrain: 2, sft: 1.5, lora: 1.5, distillation: 6, dpo: 9, reason: 11, ppo: 12, grpo: 9, spo: 7 }
+  },
+  custom: { label: '自定义', hidden_size: null, num_hidden_layers: null, use_moe: null, weight_suffix: '', hours: {} }
+};
+
+const STAGE_OUTPUT = {
+  pretrain: 'pretrain',
+  sft: 'full_sft',
+  lora: 'lora_xxx',
+  distillation: 'distill',
+  dpo: 'dpo',
+  reason: 'reason',
+  ppo: 'ppo_actor',
+  grpo: 'grpo',
+  spo: 'spo',
+};
+
+function labBuildModelArgs(variantKey) {
+  if (variantKey === 'custom') return '';
+  const v = TRAIN_VARIANTS[variantKey];
+  let parts = [`--hidden_size ${v.hidden_size}`, `--num_hidden_layers ${v.num_hidden_layers}`];
+  if (v.use_moe) parts.push('--use_moe 1');
+  return parts.join(' ');
+}
+
+function labResolveFinalArgs() {
+  const variant = document.getElementById('labTrainVariant').value;
+  const userArgs = document.getElementById('labTrainArgs').value.trim();
+  const modelArgs = labBuildModelArgs(variant);
+  return [modelArgs, userArgs].filter(Boolean).join(' ');
+}
+
+// Recommended batch_size per variant (3090 24GB ballpark)
+const VARIANT_BATCH_HINT = {
+  small: { pretrain: 32, sft: 16, lora: 32, default: 16 },
+  base:  { pretrain: 16, sft: 8,  lora: 16, default: 8 },
+  moe:   { pretrain: 16, sft: 8,  lora: 16, default: 8 },
+};
+
+function labRefreshTrainSummary() {
+  const el = document.getElementById('labTrainSummary');
+  if (!el) return;
+  const stage = document.getElementById('labTrainStage').value;
+  const variantKey = document.getElementById('labTrainVariant').value;
+  const v = TRAIN_VARIANTS[variantKey];
+  const finalArgs = labResolveFinalArgs();
+  const outPrefix = STAGE_OUTPUT[stage] || stage;
+  const outFile = (variantKey === 'custom')
+    ? `${outPrefix}_<hidden_size>[_moe].pth`
+    : `${outPrefix}${v.weight_suffix}.pth`;
+  const hours = (variantKey === 'custom') ? '?' : (v.hours[stage] ?? '?');
+  const variantNote = (variantKey === 'custom')
+    ? `⚠️ 自定义模式: 请确保在额外参数里指定了 <code>--hidden_size</code> / <code>--num_hidden_layers</code> / <code>--use_moe</code>`
+    : `<span class="tv-pill">${v.label}</span> · 自动追加 <code>${labBuildModelArgs(variantKey)}</code>`;
+
+  // Detect risky batch_size for Base/MoE
+  let oomWarn = '';
+  if (variantKey === 'base' || variantKey === 'moe') {
+    const userArgs = document.getElementById('labTrainArgs').value;
+    const m = userArgs.match(/--batch_size\s+(\d+)/);
+    const bs = m ? parseInt(m[1]) : 32;
+    const rec = VARIANT_BATCH_HINT[variantKey][stage] ?? VARIANT_BATCH_HINT[variantKey].default;
+    if (bs > rec) {
+      oomWarn = `<div class="tv-row tv-warn">⚠️ <strong>${v.label}</strong> 在单卡 24GB 上建议 <code>--batch_size ${rec}</code>（你设的 ${bs} 大概率 OOM）</div>`;
+    }
+  }
+
+  el.innerHTML = `
+    <div class="tv-row"><span class="tv-key">目标</span> ${variantNote}</div>
+    <div class="tv-row"><span class="tv-key">阶段</span> <code>${stage}</code> → 输出到 <code>../out/${outFile}</code></div>
+    <div class="tv-row"><span class="tv-key">预计时间</span> 单卡 RTX 3090 约 <strong>${hours} 小时</strong> <span style="color:var(--text-dim);font-size:11px">(数据来自 README; 数据集大小不同会有出入)</span></div>
+    ${oomWarn}
+    <div class="tv-row tv-cmd-preview"><span class="tv-key">最终命令</span>
+      <code>cd trainer && python train_${stage === 'sft' ? 'full_sft' : stage}.py ${escapeHtml(finalArgs)}</code>
+    </div>
+  `;
+}
+
 /* ----- 训练 ----- */
 async function labTrainStart() {
   const out = document.getElementById('labTrainOut');
   const cmdEl = document.getElementById('labTrainCmd');
   const stage = document.getElementById('labTrainStage').value;
-  const args = document.getElementById('labTrainArgs').value;
+  // Build the actual args string (model variant + user extras)
+  const args = labResolveFinalArgs();
 
   if (LAB.backend !== 'online') {
     out.innerHTML = '<span style="color:var(--hl)">🟡 离线模式无法启动真实训练。请先启动后端：</span>\n' +

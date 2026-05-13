@@ -1528,21 +1528,34 @@ cd C:\code-base\minimind\learning
       <h3>14.5.5 一键启动训练</h3>
       <div class="lab-train-card">
         <div class="lab-form">
-          <label>训练阶段 <select id="labTrainStage">
-            <option value="pretrain">① Pretrain</option>
-            <option value="sft">② SFT</option>
-            <option value="lora">③ LoRA</option>
-            <option value="distillation">④ 知识蒸馏</option>
-            <option value="dpo">⑤ DPO</option>
-            <option value="reason">⑥ R1 推理蒸馏</option>
-            <option value="grpo">⑦ GRPO</option>
-            <option value="ppo">⑦ PPO</option>
-            <option value="spo">⑦ SPO</option>
-          </select></label>
-          <label>额外参数 <input type="text" id="labTrainArgs" value="--epochs 1 --batch_size 32" style="width:280px"></label>
+          <label>训练阶段
+            <select id="labTrainStage">
+              <option value="pretrain">① Pretrain</option>
+              <option value="sft">② SFT</option>
+              <option value="lora">③ LoRA</option>
+              <option value="distillation">④ 知识蒸馏</option>
+              <option value="dpo">⑤ DPO</option>
+              <option value="reason">⑥ R1 推理蒸馏</option>
+              <option value="grpo">⑦ GRPO</option>
+              <option value="ppo">⑦ PPO</option>
+              <option value="spo">⑦ SPO</option>
+            </select>
+          </label>
+          <label>模型变体
+            <select id="labTrainVariant">
+              <option value="small">MiniMind2-Small (26M · hidden=512 · 8 层)</option>
+              <option value="base">MiniMind2 (104M · hidden=768 · 16 层)</option>
+              <option value="moe">MiniMind2-MoE (145M · hidden=640 · 8 层 · 4+1 专家)</option>
+              <option value="custom">自定义 (自己在额外参数里写)</option>
+            </select>
+          </label>
+          <label>额外训练参数
+            <input type="text" id="labTrainArgs" value="--epochs 1 --batch_size 32" style="width:320px">
+          </label>
           <button id="labTrainStart" class="primary-btn">▶ 启动训练</button>
           <button id="labTrainStop">⏹ 停止</button>
         </div>
+        <div class="lab-train-summary" id="labTrainSummary"></div>
         <div class="lab-train-cmd" id="labTrainCmd"></div>
         <div class="lab-train-out" id="labTrainOut">
           <em style="color:var(--text-dim)">点击"启动训练"后，trainer/ 下的 Python 子进程实时 stdout 会出现在这里。</em>
