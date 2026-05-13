@@ -73,6 +73,7 @@
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
+      <li><a href="#params">⚙️ 15.5 训练参数全表</a></li>
       <li><a href="#glossary">📘 16. 术语表</a></li>
     </ul>
   </aside>
@@ -1554,8 +1555,10 @@ cd C:\code-base\minimind\learning
           </label>
           <button id="labTrainStart" class="primary-btn">▶ 启动训练</button>
           <button id="labTrainStop">⏹ 停止</button>
+          <button id="labTrainParamsBtn" type="button" style="background:var(--bg);color:var(--text);border:1px solid var(--border)">📖 当前阶段参数</button>
         </div>
         <div class="lab-train-summary" id="labTrainSummary"></div>
+        <div class="lab-train-params" id="labTrainParams" hidden></div>
         <div class="lab-train-cmd" id="labTrainCmd"></div>
         <div class="lab-train-out" id="labTrainOut">
           <em style="color:var(--text-dim)">点击"启动训练"后，trainer/ 下的 Python 子进程实时 stdout 会出现在这里。</em>
@@ -1941,6 +1944,158 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
           </tr>
         </tbody>
       </table>
+    </section>
+
+    <!-- ============== Section 15.5: 训练参数全表 ============== -->
+    <section id="params" class="section">
+      <h2><span class="num">15.5</span> ⚙️ 训练参数完全速查</h2>
+      <p>9 个训练脚本的全部命令行参数，按"通用 / 模型 / 阶段特有"分类列出。所有参数都可以在 <a href="#lab">§14.5 实验台</a> 的"额外训练参数"输入框里追加（覆盖默认值）。</p>
+
+      <h3>15.5.1 通用参数（所有脚本都有）</h3>
+      <table class="data-table params-table">
+        <thead><tr><th>参数</th><th>默认</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>--save_dir</code></td><td><code>../out</code><br><small>(lora: <code>../out/lora</code>)</small></td><td>模型权重保存目录</td></tr>
+          <tr><td><code>--epochs</code></td><td>各脚本不同<br><small>(见 15.5.2)</small></td><td>训练轮数</td></tr>
+          <tr><td><code>--batch_size</code></td><td>各脚本不同<br><small>(见 15.5.2)</small></td><td>批大小，OOM 时减半</td></tr>
+          <tr><td><code>--learning_rate</code></td><td>各脚本不同<br><small>(见 15.5.2)</small></td><td>初始学习率，下游阶段都很小</td></tr>
+          <tr><td><code>--device</code></td><td><code>cuda:0</code> 或 <code>cpu</code></td><td>训练设备</td></tr>
+          <tr><td><code>--dtype</code></td><td><code>bfloat16</code></td><td>混合精度类型（<code>float16</code> / <code>bfloat16</code>）</td></tr>
+          <tr><td><code>--num_workers</code></td><td><code>1</code></td><td>DataLoader 线程数</td></tr>
+          <tr><td><code>--accumulation_steps</code></td><td>pretrain=8, spo=4<br>其余=1</td><td>梯度累积步数，<br>显存不够时把 <code>batch_size</code> 减半、这个翻倍</td></tr>
+          <tr><td><code>--grad_clip</code></td><td><code>1.0</code></td><td>梯度裁剪阈值</td></tr>
+          <tr><td><code>--log_interval</code></td><td>100（PPO/GRPO/SPO=1）</td><td>每多少步打一行 loss</td></tr>
+          <tr><td><code>--save_interval</code></td><td>100（PPO/GRPO/SPO=10, LoRA=1）</td><td>每多少步存一次 checkpoint</td></tr>
+          <tr><td><code>--from_resume</code></td><td><code>0</code></td><td>1=自动检测最近的 checkpoint 并续训</td></tr>
+          <tr><td><code>--use_wandb</code></td><td>(flag)</td><td>开启 wandb/swanlab 记录</td></tr>
+          <tr><td><code>--wandb_project</code></td><td><code>MiniMind-Pretrain</code> 等</td><td>wandb 项目名</td></tr>
+        </tbody>
+      </table>
+
+      <h3>15.5.2 模型参数（控制模型大小，所有脚本都有）</h3>
+      <table class="data-table params-table">
+        <thead><tr><th>参数</th><th>Small (默认)</th><th>Base</th><th>MoE</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>--hidden_size</code></td><td><code>512</code></td><td><code>768</code></td><td><code>640</code></td><td>隐藏层维度</td></tr>
+          <tr><td><code>--num_hidden_layers</code></td><td><code>8</code></td><td><code>16</code></td><td><code>8</code></td><td>Transformer 层数</td></tr>
+          <tr><td><code>--use_moe</code></td><td><code>0</code></td><td><code>0</code></td><td><code>1</code></td><td>启用 MoE（4 路由 + 1 共享）</td></tr>
+          <tr><td><code>--max_seq_len</code></td><td colspan="3" style="text-align:center"><code>512</code> (pretrain/sft/lora) · <code>1024</code> (reason/dpo) · <code>66</code> (ppo/grpo/spo, 仅 prompt)</td><td>训练时的截断长度</td></tr>
+        </tbody>
+      </table>
+
+      <h3>15.5.3 各阶段默认值对比</h3>
+      <table class="data-table params-table">
+        <thead><tr><th>脚本</th><th>epochs</th><th>batch</th><th>lr</th><th>data_path 默认</th><th>from_weight 默认</th><th>输出 save_weight</th></tr></thead>
+        <tbody>
+          <tr><td><code>train_pretrain.py</code></td><td>1</td><td>32</td><td>5e-4</td><td><code>pretrain_hq.jsonl</code></td><td>none（从头）</td><td><code>pretrain</code></td></tr>
+          <tr><td><code>train_full_sft.py</code></td><td>2</td><td>16</td><td>5e-7</td><td><code>sft_mini_512.jsonl</code></td><td><code>pretrain</code></td><td><code>full_sft</code></td></tr>
+          <tr><td><code>train_lora.py</code></td><td>50</td><td>32</td><td>1e-4</td><td><code>lora_identity.jsonl</code></td><td><code>full_sft</code></td><td><code>lora_xxx</code><br><small>(由 --lora_name 决定)</small></td></tr>
+          <tr><td><code>train_distillation.py</code></td><td>6</td><td>32</td><td>5e-6</td><td><code>sft_mini_512.jsonl</code></td><td><code>full_sft</code><br><small>(学生+老师各一份)</small></td><td><code>full_dist</code></td></tr>
+          <tr><td><code>train_dpo.py</code></td><td>1</td><td>4</td><td>4e-8</td><td><code>dpo.jsonl</code></td><td><code>full_sft</code></td><td><code>dpo</code></td></tr>
+          <tr><td><code>train_distill_reason.py</code></td><td>1</td><td>8</td><td>1e-6</td><td><code>r1_mix_1024.jsonl</code></td><td><code>dpo</code></td><td><code>reason</code></td></tr>
+          <tr><td><code>train_ppo.py</code></td><td>1</td><td>2</td><td>8e-8</td><td><code>rlaif-mini.jsonl</code></td><td>由 <code>--reasoning</code> 决定<br><small>(1=reason, 0=full_sft)</small></td><td><code>ppo_actor</code></td></tr>
+          <tr><td><code>train_grpo.py</code></td><td>1</td><td>2</td><td>8e-8</td><td><code>rlaif-mini.jsonl</code></td><td>同 PPO</td><td><code>grpo</code></td></tr>
+          <tr><td><code>train_spo.py</code></td><td>1</td><td>2</td><td>1e-7</td><td><code>rlaif-mini.jsonl</code></td><td>同 PPO</td><td><code>spo</code></td></tr>
+        </tbody>
+      </table>
+
+      <h3>15.5.4 阶段特有参数</h3>
+
+      <h4>① <code>train_pretrain.py</code></h4>
+      <p>没有特殊参数（只有通用 + 模型）。<code>--from_weight none</code> 表示从头训练；要做继续预训练（continual pretrain）就改成已有权重名。</p>
+
+      <h4>② <code>train_full_sft.py</code></h4>
+      <p>没有特殊参数（只有通用 + 模型 + <code>--from_weight pretrain</code>）。</p>
+
+      <h4>③ <code>train_lora.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--lora_name</code></td><td><code>lora_identity</code></td><td>LoRA 文件名前缀，决定保存为 <code>lora_xxx_512.pth</code></td></tr>
+        </tbody>
+      </table>
+
+      <h4>④ <code>train_distillation.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--student_hidden_size</code></td><td><code>512</code></td><td>学生模型隐藏维度</td></tr>
+          <tr><td><code>--student_num_layers</code></td><td><code>8</code></td><td>学生模型层数</td></tr>
+          <tr><td><code>--teacher_hidden_size</code></td><td><code>768</code></td><td>老师模型隐藏维度</td></tr>
+          <tr><td><code>--teacher_num_layers</code></td><td><code>16</code></td><td>老师模型层数</td></tr>
+          <tr><td><code>--from_student_weight</code></td><td><code>full_sft</code></td><td>学生模型初始权重前缀（找 <code>full_sft_512.pth</code>）</td></tr>
+          <tr><td><code>--from_teacher_weight</code></td><td><code>full_sft</code></td><td>老师模型权重前缀（找 <code>full_sft_768.pth</code>）</td></tr>
+          <tr><td><code>--alpha</code></td><td><code>0.5</code></td><td>CE 损失权重，总损失 = α·CE + (1−α)·KL</td></tr>
+          <tr><td><code>--temperature</code></td><td><code>1.5</code></td><td>蒸馏温度（推荐 1.0~2.0）</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑤ <code>train_distill_reason.py</code> （R1 推理蒸馏）</h4>
+      <p>没有特殊参数，但 <strong>默认 <code>--from_weight dpo</code></strong>。注意：标签 token (<code>&lt;think&gt;</code>/<code>&lt;answer&gt;</code>) 的 loss 权重在代码里硬编码为 ×10，不是 CLI 参数。</p>
+
+      <h4>⑥ <code>train_dpo.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--beta</code></td><td><code>0.1</code></td><td>DPO 损失中的 β（控制策略偏离参考模型的程度，越大越保守）</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑦ <code>train_ppo.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--critic_learning_rate</code></td><td><code>8e-8</code></td><td>Critic 网络学习率（独立于 Actor）</td></tr>
+          <tr><td><code>--max_gen_len</code></td><td><code>1536</code></td><td>rollout 生成的最大长度</td></tr>
+          <tr><td><code>--clip_epsilon</code></td><td><code>0.1</code></td><td>PPO 重要性比裁剪范围 [1-ε, 1+ε]</td></tr>
+          <tr><td><code>--vf_coef</code></td><td><code>0.5</code></td><td>价值损失权重</td></tr>
+          <tr><td><code>--kl_coef</code></td><td><code>0.02</code></td><td>对 ref 模型的 KL 惩罚系数</td></tr>
+          <tr><td><code>--reasoning</code></td><td><code>1</code></td><td>1=用 <code>reason_512.pth</code> 作为起点，0=用 <code>full_sft_512.pth</code></td></tr>
+          <tr><td><code>--update_old_actor_freq</code></td><td><code>4</code></td><td>每多少 step 把 old_actor 同步为当前 actor</td></tr>
+          <tr><td><code>--reward_model_path</code></td><td><code>../../internlm2-1_8b-reward</code></td><td>外部奖励模型路径（与项目同级目录）</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑦ <code>train_grpo.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--max_gen_len</code></td><td><code>1536</code></td><td>rollout 生成最大长度</td></tr>
+          <tr><td><code>--num_generations</code></td><td><code>8</code></td><td>每个 prompt 采样几条回答用于组内归一化</td></tr>
+          <tr><td><code>--beta</code></td><td><code>0.02</code></td><td>KL 惩罚系数（同 PPO 的 kl_coef）</td></tr>
+          <tr><td><code>--reasoning</code></td><td><code>1</code></td><td>同 PPO</td></tr>
+          <tr><td><code>--reward_model_path</code></td><td><code>../../internlm2-1_8b-reward</code></td><td>同 PPO</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑦ <code>train_spo.py</code></h4>
+      <table class="data-table params-table">
+        <tbody>
+          <tr><td><code>--max_gen_len</code></td><td><code>1536</code></td><td>同 PPO/GRPO</td></tr>
+          <tr><td><code>--beta</code></td><td><code>0.02</code></td><td>KL 惩罚系数</td></tr>
+          <tr><td><code>--reasoning</code></td><td><code>1</code></td><td>同 PPO/GRPO</td></tr>
+          <tr><td><code>--reward_model_path</code></td><td><code>../../internlm2-1_8b-reward</code></td><td>同 PPO/GRPO</td></tr>
+        </tbody>
+      </table>
+
+      <h3>15.5.5 常见调参组合</h3>
+
+      <div class="callout">
+        <strong>💡 显存不够（OOM）的标准做法：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code class="language-bash"># 把 batch_size 减半、accumulation_steps 翻倍 — 数学等价但显存只占一半
+python train_full_sft.py --batch_size 8 --accumulation_steps 2
+
+# 还不够就再减一半 + 减小 max_seq_len
+python train_full_sft.py --batch_size 4 --accumulation_steps 4 --max_seq_len 256</code></pre>
+      </div>
+
+      <div class="callout note">
+        <strong>💡 续训（中途崩了或想加几个 epoch）：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code class="language-bash"># 自动找到最新 checkpoint 接着训
+python train_pretrain.py --from_resume 1</code></pre>
+        会从 <code>../checkpoints/</code> 读 optimizer/scaler/wandb 状态，无缝继续。
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ 下游阶段学习率别动：</strong>
+        SFT 用 <code>5e-7</code>、DPO 用 <code>4e-8</code>，比常识低很多。这是<em>故意的</em>—— 模型已经很有能力，
+        大学习率会"灾难性遗忘"。如果你坚持要调，建议只在 0.5x ~ 2x 范围内试。
+      </div>
     </section>
 
     <!-- ============== Section 16: 术语表 ============== -->

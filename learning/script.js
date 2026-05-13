@@ -1267,10 +1267,12 @@ function labBindUI() {
   // 训练
   document.getElementById('labTrainStart')?.addEventListener('click', labTrainStart);
   document.getElementById('labTrainStop')?.addEventListener('click', labTrainStop);
+  document.getElementById('labTrainParamsBtn')?.addEventListener('click', labToggleParams);
   ['labTrainStage', 'labTrainVariant', 'labTrainArgs'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', labRefreshTrainSummary);
     if (el) el.addEventListener('change', labRefreshTrainSummary);
+    if (el && id === 'labTrainStage') el.addEventListener('change', labRefreshParams);
   });
   labRefreshTrainSummary();
 
@@ -1511,6 +1513,214 @@ async function labChatSimulate(opts, target, meta) {
 
 function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+/* ----- 训练: 每个 stage 的全部 CLI 参数（提取自 trainer/*.py） ----- */
+const STAGE_PARAMS = {
+  pretrain: {
+    common: [
+      ['--epochs', '1', '训练轮数 (建议 1 zero / 2-6 充分)'],
+      ['--batch_size', '32', 'batch size'],
+      ['--learning_rate', '5e-4', '初始学习率'],
+      ['--accumulation_steps', '8', '梯度累积步数 (显存不够时 batch 减半此 ×2)'],
+      ['--max_seq_len', '512', '训练截断长度'],
+      ['--data_path', '../dataset/pretrain_hq.jsonl', '预训练数据'],
+      ['--from_weight', 'none', '从头训练 (要继续预训练改成已有权重名)'],
+      ['--save_weight', 'pretrain', '输出文件前缀 (生成 pretrain_512.pth)'],
+    ],
+    special: [],
+  },
+  sft: {
+    common: [
+      ['--epochs', '2', '训练轮数'],
+      ['--batch_size', '16', 'batch size'],
+      ['--learning_rate', '5e-7', '⚠️ 极低！避免灾难性遗忘'],
+      ['--accumulation_steps', '1', '梯度累积'],
+      ['--max_seq_len', '512', '训练截断长度'],
+      ['--data_path', '../dataset/sft_mini_512.jsonl', 'SFT 对话数据'],
+      ['--from_weight', 'pretrain', '初始权重前缀'],
+      ['--save_weight', 'full_sft', '输出文件前缀'],
+    ],
+    special: [],
+  },
+  lora: {
+    common: [
+      ['--epochs', '50', '可以训练更多 epoch (因为只调 LoRA)'],
+      ['--batch_size', '32', 'batch size'],
+      ['--learning_rate', '1e-4', '比 SFT 大很多 (只调 1% 参数)'],
+      ['--max_seq_len', '512', '训练截断长度'],
+      ['--data_path', '../dataset/lora_identity.jsonl', 'LoRA 数据集'],
+      ['--from_weight', 'full_sft', '基座权重前缀'],
+      ['--save_dir', '../out/lora', '⚠️ 默认保存到 lora 子目录'],
+    ],
+    special: [
+      ['--lora_name', 'lora_identity', 'LoRA 文件名前缀，决定 lora_xxx_512.pth'],
+    ],
+  },
+  distillation: {
+    common: [
+      ['--epochs', '6', '蒸馏需要多 epoch'],
+      ['--batch_size', '32', 'batch size'],
+      ['--learning_rate', '5e-6', '蒸馏的学习率'],
+      ['--max_seq_len', '512', '训练截断长度'],
+      ['--data_path', '../dataset/sft_mini_512.jsonl', '蒸馏用的 SFT 数据'],
+      ['--save_weight', 'full_dist', '输出前缀'],
+    ],
+    special: [
+      ['--student_hidden_size', '512', '学生模型维度'],
+      ['--student_num_layers', '8', '学生层数'],
+      ['--teacher_hidden_size', '768', '老师模型维度'],
+      ['--teacher_num_layers', '16', '老师层数'],
+      ['--from_student_weight', 'full_sft', '学生初始权重 → full_sft_512.pth'],
+      ['--from_teacher_weight', 'full_sft', '老师权重 → full_sft_768.pth'],
+      ['--alpha', '0.5', 'CE 损失权重 (α·CE + (1-α)·KL)'],
+      ['--temperature', '1.5', '蒸馏温度 (1.0-2.0)'],
+    ],
+  },
+  dpo: {
+    common: [
+      ['--epochs', '1', '通常 1 个 epoch 就够'],
+      ['--batch_size', '4', '⚠️ 同时跑 policy + ref 两个模型，batch 要小'],
+      ['--learning_rate', '4e-8', '⚠️ 极低！(<=5e-8) 否则灾难性遗忘'],
+      ['--max_seq_len', '1024', '训练截断长度'],
+      ['--data_path', '../dataset/dpo.jsonl', 'chosen/rejected 对'],
+      ['--from_weight', 'full_sft', '基座 + 参考'],
+      ['--save_weight', 'dpo', '输出前缀'],
+    ],
+    special: [
+      ['--beta', '0.1', 'DPO 损失中的 β (越大越保守，不偏离 ref)'],
+    ],
+  },
+  reason: {
+    common: [
+      ['--epochs', '1'],
+      ['--batch_size', '8', 'batch (1024 长度，显存敏感)'],
+      ['--learning_rate', '1e-6', '比 SFT 略大但仍然很小'],
+      ['--max_seq_len', '1024', '⚠️ R1 思考链很长'],
+      ['--data_path', '../dataset/r1_mix_1024.jsonl', 'think + answer 数据'],
+      ['--from_weight', 'dpo', '建议从 DPO 后继续，没 DPO 也可用 full_sft'],
+      ['--save_weight', 'reason', '输出前缀'],
+    ],
+    special: [
+      ['(标签 token loss ×10)', '硬编码', 'think/answer 标签 token 的损失权重在源码中固定为 10，不是 CLI 参数'],
+    ],
+  },
+  ppo: {
+    common: [
+      ['--epochs', '1'],
+      ['--batch_size', '2', '⚠️ 4 模型同跑 + 生成 rollout'],
+      ['--learning_rate', '8e-8', 'Actor 学习率'],
+      ['--max_seq_len', '66', '⚠️ 只是 prompt 长度，不是总长度'],
+      ['--data_path', '../dataset/rlaif-mini.jsonl', '强化学习提示数据'],
+      ['--save_weight', 'ppo_actor', '输出前缀'],
+    ],
+    special: [
+      ['--critic_learning_rate', '8e-8', 'Critic 网络学习率 (独立)'],
+      ['--max_gen_len', '1536', 'rollout 生成的最大长度'],
+      ['--clip_epsilon', '0.1', 'PPO ratio 裁剪 [1-ε, 1+ε]'],
+      ['--vf_coef', '0.5', 'Value 损失权重'],
+      ['--kl_coef', '0.02', '对 ref 的 KL 惩罚'],
+      ['--reasoning', '1', '1=用 reason 作为起点; 0=用 full_sft'],
+      ['--update_old_actor_freq', '4', 'old_actor 同步频率'],
+      ['--reward_model_path', '../../internlm2-1_8b-reward', '⚠️ 需要外部奖励模型'],
+    ],
+  },
+  grpo: {
+    common: [
+      ['--epochs', '1'],
+      ['--batch_size', '2'],
+      ['--learning_rate', '8e-8'],
+      ['--max_seq_len', '66', '⚠️ 仅 prompt 长度'],
+      ['--data_path', '../dataset/rlaif-mini.jsonl'],
+      ['--save_weight', 'grpo', '输出前缀'],
+    ],
+    special: [
+      ['--max_gen_len', '1536', 'rollout 最大长度'],
+      ['--num_generations', '8', '⚠️ 每个 prompt 采样几条 (组内归一化的基础)'],
+      ['--beta', '0.02', 'KL 惩罚系数'],
+      ['--reasoning', '1', '同 PPO'],
+      ['--reward_model_path', '../../internlm2-1_8b-reward', '⚠️ 需要外部奖励模型'],
+    ],
+  },
+  spo: {
+    common: [
+      ['--epochs', '1'],
+      ['--batch_size', '2'],
+      ['--learning_rate', '1e-7'],
+      ['--accumulation_steps', '4', 'SPO 默认 4 (其他 RL 是 1)'],
+      ['--max_seq_len', '66'],
+      ['--data_path', '../dataset/rlaif-mini.jsonl'],
+      ['--save_weight', 'spo', '输出前缀'],
+    ],
+    special: [
+      ['--max_gen_len', '1536'],
+      ['--beta', '0.02', 'KL 惩罚 (SPO 每 prompt 只采 1 条)'],
+      ['--reasoning', '1'],
+      ['--reward_model_path', '../../internlm2-1_8b-reward', '⚠️ 需要外部奖励模型'],
+    ],
+  },
+};
+
+const SHARED_PARAMS = [
+  ['--device', 'cuda:0 / cpu', '训练设备'],
+  ['--dtype', 'bfloat16', '混合精度类型'],
+  ['--num_workers', '1', 'DataLoader 线程数'],
+  ['--grad_clip', '1.0', '梯度裁剪'],
+  ['--log_interval', '100', 'log 打印间隔 (PPO/GRPO/SPO = 1)'],
+  ['--save_interval', '100', 'checkpoint 保存间隔 (LoRA = 1, RL = 10)'],
+  ['--from_resume', '0', '1 = 自动检测最近 checkpoint 续训'],
+  ['--use_wandb', '(flag)', '开启 wandb/swanlab'],
+  ['--wandb_project', 'MiniMind-Xxx', 'wandb 项目名'],
+];
+
+function labRefreshParams() {
+  const el = document.getElementById('labTrainParams');
+  if (!el || el.hidden) return;  // only re-render when visible
+  labRenderParams();
+}
+
+function labRenderParams() {
+  const el = document.getElementById('labTrainParams');
+  if (!el) return;
+  const stage = document.getElementById('labTrainStage').value;
+  const cfg = STAGE_PARAMS[stage] || { common: [], special: [] };
+  const stageScript = (stage === 'sft') ? 'train_full_sft.py'
+                    : (stage === 'distillation') ? 'train_distillation.py'
+                    : (stage === 'reason') ? 'train_distill_reason.py'
+                    : `train_${stage}.py`;
+  const rows = (arr) => arr.map(([flag, def, desc]) =>
+    `<tr><td><code>${escapeHtml(flag)}</code></td><td>${escapeHtml(def || '')}</td><td>${escapeHtml(desc || '')}</td></tr>`
+  ).join('');
+  el.innerHTML = `
+    <div class="lab-params-header">
+      <strong>📖 ${stageScript} 全部可用参数</strong>
+      <span style="color:var(--text-dim);font-size:11px">(完整文档见 <a href="#params">§15.5</a>)</span>
+    </div>
+    <table class="lab-params-table">
+      <thead><tr><th>参数</th><th>默认</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr class="lab-params-section"><td colspan="3">阶段重点参数</td></tr>
+        ${rows(cfg.common)}
+        ${cfg.special.length ? `<tr class="lab-params-section"><td colspan="3">本阶段特有参数</td></tr>${rows(cfg.special)}` : ''}
+        <tr class="lab-params-section"><td colspan="3">所有脚本共有的小参数 (一般不动)</td></tr>
+        ${rows(SHARED_PARAMS)}
+      </tbody>
+    </table>
+    <div style="margin-top:8px;font-size:11.5px;color:var(--text-dim)">
+      💡 还有 <code>--hidden_size</code> / <code>--num_hidden_layers</code> / <code>--use_moe</code> 由上方"模型变体"自动追加，不用手写。
+    </div>
+  `;
+}
+
+function labToggleParams() {
+  const el = document.getElementById('labTrainParams');
+  if (!el) return;
+  if (el.hidden) {
+    el.hidden = false;
+    labRenderParams();
+  } else {
+    el.hidden = true;
+  }
 }
 
 /* ----- 训练: 模型变体配置 ----- */

@@ -1707,6 +1707,62 @@ kbd {
   font-size: 12.5px;
 }
 
+/* Lab inline params reference */
+.lab-train-params {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 10px 0;
+  max-height: 480px;
+  overflow-y: auto;
+}
+.lab-params-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.lab-params-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.lab-params-table th {
+  text-align: left;
+  padding: 4px 8px;
+  background: var(--bg-card);
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}
+.lab-params-table td {
+  padding: 4px 8px;
+  border-bottom: 1px dashed var(--border);
+  vertical-align: top;
+}
+.lab-params-table tr.lab-params-section td {
+  background: rgba(99, 102, 241, .08);
+  color: var(--grad-1);
+  font-weight: 700;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Params reference section table styling */
+.params-table th, .params-table td {
+  font-size: 13px;
+  vertical-align: top;
+}
+.params-table small {
+  display: block;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
 /* Train */
 .lab-train-cmd {
   background: var(--bg);
