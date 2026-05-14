@@ -61,6 +61,7 @@
       <li><a href="#pretrain">📚 6. 步骤②：预训练</a>
         <ul>
           <li><a href="#pretrain-deep-dive">🔬 6.4 从 jsonl 到一次 step</a></li>
+          <li><a href="#pretrain-data-engineering">🔬 6.5 预训练数据工程 (扩数据)</a></li>
         </ul>
       </li>
       <li><a href="#sft">💬 7. 步骤③：SFT</a></li>
@@ -1802,6 +1803,314 @@ loss (标量)
           <li><strong>OOM 在 forward 而不是 backward</strong> —— 那是 <code>logits.view(-1, 6400)</code> 这一行展平 32×511×6400 ≈ 100M float 元素 ×2 字节 ≈ 200MB，再加上中间梯度，超 24GB 显存。解决：减小 batch_size 或用 <code>logits_to_keep</code> 截断只算最后几个位置。</li>
           <li><strong>loss 突然变 NaN</strong> —— 多半是 grad_clip 设大了或 lr 设大了。先检查 <code>res.logits.isnan().any()</code>。</li>
           <li><strong>loss 一直不降</strong> —— 检查 <code>loss_mask.sum() &gt; 0</code>，padding 太多会让有效样本数为 0。</li>
+        </ul>
+      </div>
+
+      <h3 id="pretrain-data-engineering">6.5 🔬 深度专题：预训练数据工程 — 怎么获取更多 / 更好的数据</h3>
+
+      <p>你机器上的 <code>pretrain_hq.jsonl</code> 是 1.5 GB / ~410 万条，对 26M 模型来说<strong>数据量够，但同质化</strong>（都是 QA 风格的拼接）。如果想做以下任何一件，都需要扩展数据：</p>
+      <ul class="bullets">
+        <li>训练领域模型（金融、医学、法律）</li>
+        <li>训练更大的模型（hidden=768+，数据量要按 Chinchilla scaling 涨 4×+）</li>
+        <li>提升模型的常识 / 知识储备 / 多语言能力</li>
+        <li>实验数据消融，看不同来源如何影响结果</li>
+      </ul>
+
+      <h4>① 数据决定上限：Chinchilla scaling law</h4>
+
+      <p>DeepMind 2022 论文的核心结论：<strong>给定算力预算，最优配置是 1 个参数配 20 个 token</strong>。</p>
+
+      <table class="data-table">
+        <thead><tr><th>模型规模</th><th>Chinchilla 最优数据量</th><th>实际 token 数</th></tr></thead>
+        <tbody>
+          <tr><td>MiniMind2-Small (26M)</td><td>520M token</td><td>你的 pretrain_hq ≈ 1.5B → 充分</td></tr>
+          <tr><td>MiniMind2 (104M)</td><td>2.1B token</td><td>需要更多数据</td></tr>
+          <tr><td>1B 模型</td><td>20B token</td><td>需要扩 13× 数据</td></tr>
+          <tr><td>7B 模型</td><td>140B token</td><td>需要扩 ~100× 数据</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>数据不足时</strong>，模型欠拟合，加多少 epoch 也救不了。<strong>数据过多时</strong>，超过最优点收益递减。</p>
+
+      <h4>② 公开数据集生态：去哪找数据</h4>
+
+      <h5>纯中文（推荐入门）</h5>
+      <table class="data-table">
+        <thead><tr><th>名称</th><th>大小</th><th>下载</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr><td><strong>WuDao 2.0</strong></td><td>~3 TB</td><td><a href="https://data.baai.ac.cn/details/WuDaoCorporaText" target="_blank">智源</a></td><td>中文最大公开 corpus，新闻+百科+网页</td></tr>
+          <tr><td><strong>MNBVC</strong></td><td>~30 TB（持续增长）</td><td><a href="https://github.com/esbatmop/MNBVC" target="_blank">GitHub</a></td><td>"民间"项目, 包含古文/小说/聊天等多样性数据</td></tr>
+          <tr><td><strong>CCI3-HQ</strong></td><td>~200 GB</td><td><a href="https://huggingface.co/datasets/BAAI/CCI3-HQ" target="_blank">HF</a></td><td>智源高质量子集, 已做过滤</td></tr>
+          <tr><td><strong>Wikipedia-zh</strong></td><td>~1.5 GB</td><td><a href="https://huggingface.co/datasets/wikipedia" target="_blank">HF</a></td><td>最干净的中文百科, 推荐第一份</td></tr>
+          <tr><td><strong>Skywork-Open</strong></td><td>~600 GB</td><td><a href="https://huggingface.co/datasets/Skywork/SkyPile-150B" target="_blank">HF</a></td><td>昆仑万维开源, 已做过严格过滤</td></tr>
+        </tbody>
+      </table>
+
+      <h5>英文 / 多语言</h5>
+      <table class="data-table">
+        <thead><tr><th>名称</th><th>大小</th><th>下载</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr><td><strong>FineWeb</strong></td><td>~15 TB</td><td><a href="https://huggingface.co/datasets/HuggingFaceFW/fineweb" target="_blank">HF</a></td><td>HuggingFace 2024 力推, 英文当代 SOTA</td></tr>
+          <tr><td><strong>FineWeb-Edu</strong></td><td>~1.3 TB</td><td><a href="https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu" target="_blank">HF</a></td><td>教育/百科类筛选, 质量超高</td></tr>
+          <tr><td><strong>The Pile (uncopy)</strong></td><td>~600 GB</td><td><a href="https://huggingface.co/datasets/monology/pile-uncopyrighted" target="_blank">HF</a></td><td>EleutherAI 经典, 去版权版可商用</td></tr>
+          <tr><td><strong>RedPajama-v2</strong></td><td>~30 TB</td><td><a href="https://huggingface.co/datasets/togethercomputer/RedPajama-Data-V2" target="_blank">HF</a></td><td>Together AI 出品, LLaMA 1 复刻</td></tr>
+          <tr><td><strong>Dolma v1.7</strong></td><td>~10 TB</td><td><a href="https://huggingface.co/datasets/allenai/dolma" target="_blank">HF</a></td><td>AllenAI 出品, OLMo 模型用</td></tr>
+          <tr><td><strong>CulturaX</strong></td><td>~30 TB</td><td><a href="https://huggingface.co/datasets/uonlp/CulturaX" target="_blank">HF</a></td><td>167 种语言, 多语训练首选</td></tr>
+        </tbody>
+      </table>
+
+      <h5>代码</h5>
+      <table class="data-table">
+        <thead><tr><th>名称</th><th>大小</th><th>下载</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr><td><strong>The Stack v2</strong></td><td>~67 TB</td><td><a href="https://huggingface.co/datasets/bigcode/the-stack-v2" target="_blank">HF</a></td><td>StarCoder 用的, 600+ 种语言</td></tr>
+          <tr><td><strong>StarCoderData</strong></td><td>~250 GB</td><td><a href="https://huggingface.co/datasets/bigcode/starcoderdata" target="_blank">HF</a></td><td>已过滤, 16 种主流语言</td></tr>
+          <tr><td><strong>CodeSearchNet</strong></td><td>~30 GB</td><td><a href="https://huggingface.co/datasets/code_search_net" target="_blank">HF</a></td><td>带 docstring, 适合代码理解</td></tr>
+        </tbody>
+      </table>
+
+      <h5>学术 / 推理</h5>
+      <table class="data-table">
+        <thead><tr><th>名称</th><th>大小</th><th>下载</th></tr></thead>
+        <tbody>
+          <tr><td>S2ORC (Semantic Scholar)</td><td>~150 GB</td><td><a href="https://github.com/allenai/s2orc" target="_blank">AI2</a></td></tr>
+          <tr><td>arXiv abstracts</td><td>~50 GB</td><td><a href="https://huggingface.co/datasets/arxiv_dataset" target="_blank">HF</a></td></tr>
+          <tr><td>OpenWebMath</td><td>~30 GB</td><td><a href="https://huggingface.co/datasets/open-web-math/open-web-math" target="_blank">HF</a></td></tr>
+        </tbody>
+      </table>
+
+      <h4>③ 数据质量过滤管线（必做）</h4>
+
+      <p>原始数据从来都是脏的。LLM 训练前的标准 5 步过滤：</p>
+
+      <pre class="tree"><code>原始 corpus
+   ↓ <span class="tree-key">Step 1: 长度过滤</span>
+   过短 (&lt;32 字符) → 噪声 / 截断错误
+   过长 (&gt;10k 字符) → 易学到无意义重复
+   ↓ <span class="tree-key">Step 2: 语言检测</span>
+   用 fasttext 或字符比例判定主语言
+   过滤非目标语言 / 混乱语种
+   ↓ <span class="tree-key">Step 3: 质量打分</span>
+   - 困惑度过滤 (PPL): 用小模型给每段打 PPL, 过高的扔掉 (乱码)
+   - n-gram 重复率: 50% 以上 trigram 重复的扔掉 (机器生成 / 模板)
+   - URL/HTML 残留: 正则清除
+   ↓ <span class="tree-key">Step 4: 去重 (MinHash + LSH)</span>
+   - 文档间相似度 &gt; 0.8 的合并保留 1 个
+   - 这步往往砍掉 30-50%! 重复数据训练效果很差
+   ↓ <span class="tree-key">Step 5: PII / 敏感内容</span>
+   - 检测电话/邮箱/身份证号 → 脱敏
+   - 内容审核 (毒性 / 政治 / 隐私) → 移除
+   ↓
+干净数据集</code></pre>
+
+      <p><strong>真实数字</strong>：FineWeb 团队公开过他们的过滤效果 — Common Crawl 原始 100 TB → 经过完整 pipeline 后留下 15 TB（85% 被砍掉）。</p>
+
+      <h4>④ MiniMind 项目自带的去重工具</h4>
+
+      <p>注意到 <code>requirements.txt</code> 里有：</p>
+      <pre><code class="language-text">datasketch==1.6.4    ← MinHash + LSH 去重
+simhash==2.1.2       ← 局部敏感哈希
+nltk==3.8            ← 自然语言工具
+jieba==0.42.1        ← 中文分词</code></pre>
+
+      <p>这些就是为做数据预处理准备的（minimind 自己没显式用，留给你扩展）。</p>
+
+      <h4>⑤ 实战工具：<code>learning/enrich_pretrain_data.py</code></h4>
+
+      <p>我写了一个开箱即用的工具脚本（<strong>就在这个学习教程目录</strong>），帮你：</p>
+      <ol class="bullets">
+        <li>从 HuggingFace 拉取主流公开数据集（中文 / 英文 / 代码）</li>
+        <li>过基本质量过滤（长度 / 语言 / 去重）</li>
+        <li>自动打包成 minimind 期望的 <code>&lt;s&gt;...&lt;/s&gt;</code> 拼接格式</li>
+        <li>输出可直接喂给 <code>train_pretrain.py</code></li>
+      </ol>
+
+      <pre><code class="language-bash">. .\learning\activate.ps1
+cd learning
+
+# 看支持哪些数据源
+python enrich_pretrain_data.py --list-sources
+
+# 从中文维基拉 50000 条
+python enrich_pretrain_data.py `
+    --source zh_wiki `
+    --max-samples 50000 `
+    --output ../dataset/pretrain_extra.jsonl
+
+# 多个数据源混合, 目标产出 2GB
+python enrich_pretrain_data.py `
+    --source zh_wiki,zh_news,code_python `
+    --target-size-gb 2 `
+    --output ../dataset/pretrain_mix.jsonl
+
+# 合并已有数据
+type ..\dataset\pretrain_hq.jsonl ..\dataset\pretrain_extra.jsonl &gt; ..\dataset\pretrain_combined.jsonl
+
+# 用合并的数据训练
+cd ..\trainer
+python train_pretrain.py --data_path ..\dataset\pretrain_combined.jsonl</code></pre>
+
+      <p>支持的数据源：</p>
+      <table class="data-table">
+        <thead><tr><th>key</th><th>实际数据集</th><th>大小</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>zh_wiki</code></td><td>wikipedia/20231101.zh</td><td>~1 GB</td><td>中文百科, 最干净</td></tr>
+          <tr><td><code>zh_finance</code></td><td>BAAI/CCI3-HQ</td><td>采样使用</td><td>智源高质量中文</td></tr>
+          <tr><td><code>zh_news</code></td><td>wangrui6/Zhihu-KOL</td><td>~500 MB</td><td>知乎问答, 多样话题</td></tr>
+          <tr><td><code>en_wiki</code></td><td>wikipedia/20231101.en</td><td>流式采样</td><td>英文百科</td></tr>
+          <tr><td><code>en_pile_mini</code></td><td>monology/pile-uncopyrighted</td><td>流式采样</td><td>The Pile 去版权版</td></tr>
+          <tr><td><code>code_python</code></td><td>bigcode/the-stack-smol</td><td>~5 GB</td><td>Python 代码</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑥ 脚本核心逻辑（节选）</h4>
+
+      <pre><code class="language-python"># learning/enrich_pretrain_data.py 关键片段
+
+# 1) 长度过滤
+def length_filter(text, min_chars=32, max_chars=10_000):
+    return min_chars &lt;= len(text) &lt;= max_chars
+
+# 2) 语言检测 (轻量级字符比例)
+def lang_filter(text, expected_lang):
+    if expected_lang == "zh":
+        cn = len(CN_CHAR_RE.findall(text))
+        return cn / len(text) &gt; 0.3        # 30% 汉字
+    if expected_lang == "en":
+        en = len(EN_WORD_RE.findall(text))
+        return en / len(text) &gt; 0.6        # 60% 英文字符
+
+# 3) 去重 (轻量 sha1 + 抽样)
+class SimpleHashDedup:
+    def _signature(self, text):
+        # 取 头30 + 中30 + 尾30 字符做 sha1, 同 sha1 视为重复
+        n = len(text)
+        mid = n // 2
+        sample = text[:30] + text[mid-15:mid+15] + text[-30:] if n &gt; 90 else text
+        return hashlib.sha1(sample.encode("utf-8")).hexdigest()
+
+# 4) 打包成 &lt;s&gt;...&lt;/s&gt; 块 (对齐 minimind 格式)
+def pack_into_blocks(docs, tokens_per_block=480, approx_chars_per_token=1.6):
+    char_budget = int(tokens_per_block * approx_chars_per_token)  # ~768 字符
+    buf, buf_chars = [], 0
+    for doc in docs:
+        if buf_chars + len(doc) + 8 &gt; char_budget and buf:
+            yield {"text": " ".join(f"&lt;s&gt;{d}&lt;/s&gt;" for d in buf)}
+            buf, buf_chars = [], 0
+        buf.append(doc)
+        buf_chars += len(doc) + 8</code></pre>
+
+      <h4>⑦ 数据增强：让小数据"变多"</h4>
+
+      <p>没有海量数据怎么办？三种常见手段：</p>
+
+      <h5>1. 翻译扩充</h5>
+      <pre><code class="language-python"># 用 Qwen / DeepSeek 翻译英文 wiki → 中文
+# 优势: 几乎免费扩 2-3 倍语料
+# 风险: 翻译质量影响下游, 翻译腔会被模型学到</code></pre>
+
+      <h5>2. 大模型改写</h5>
+      <pre><code class="language-text">原句: 这家公司在上海。
+改写: 该企业总部位于沪市。
+改写: 此公司坐落于黄浦江畔的国际化大都市。
+→ 一份数据变成 3 份, 但风格不同</code></pre>
+
+      <h5>3. 合成数据 (Synthetic)</h5>
+      <pre><code class="language-text">用大模型 (DeepSeek 70B / GPT-4) 直接生成训练样本:
+- 给定主题/格式, 让大模型生成多样化文本
+- 微软 Phi-3 完全用合成数据训练
+- 优势: 高质量、可控
+- 风险: 容易过度集中在大模型擅长的领域 ("模型坍缩")</code></pre>
+
+      <h4>⑧ 数据混合比例：经验表</h4>
+
+      <p>LLaMA-2 / Qwen / DeepSeek 论文公开过的混合比例（按 token 占比）：</p>
+      <table class="data-table">
+        <thead><tr><th>类别</th><th>LLaMA-2</th><th>Qwen-2</th><th>DeepSeek-V2</th><th>推荐起点</th></tr></thead>
+        <tbody>
+          <tr><td>CommonCrawl 网页</td><td>67%</td><td>50%</td><td>40%</td><td>50%</td></tr>
+          <tr><td>百科 (Wikipedia)</td><td>4.5%</td><td>5%</td><td>5%</td><td>10%</td></tr>
+          <tr><td>书籍</td><td>4.5%</td><td>5%</td><td>5%</td><td>10%</td></tr>
+          <tr><td>代码 (GitHub)</td><td>4.5%</td><td>10%</td><td>15%</td><td>15%</td></tr>
+          <tr><td>论文 (ArXiv 等)</td><td>2.5%</td><td>5%</td><td>5%</td><td>5%</td></tr>
+          <tr><td>对话/QA</td><td>2%</td><td>10%</td><td>10%</td><td>5%</td></tr>
+          <tr><td>多语言</td><td>15%</td><td>15%</td><td>20%</td><td>5%</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>规律：</strong>代码 / Wikipedia / 论文这种"高密度知识"占比不大，但<strong>对推理能力影响极大</strong>。Phi-2 论文显示，<em>高质量小数据 &gt; 海量低质量数据</em>。</p>
+
+      <h4>⑨ 数据增量策略：分阶段训练</h4>
+
+      <p>不要一次性混好再训。<strong>多阶段 + 数据课程</strong>效果更好：</p>
+
+      <pre class="tree"><code><span class="tree-key">阶段 1 (前 70%)</span>: 大量通用数据 (CommonCrawl + Wiki + 书)
+  目的: 让模型学会基础语言能力
+  特点: 数据量大、噪声多、混合比例不严格
+
+<span class="tree-key">阶段 2 (中间 25%)</span>: 提高代码 / 数学 / 学术比例
+  目的: 注入"硬核知识"
+  特点: 质量必须高, 数据少但密度大
+
+<span class="tree-key">阶段 3 (最后 5%, "退火期")</span>: 全部用最干净的高质量数据
+  目的: 让模型记住 "正确" 的输出风格
+  特点: Wikipedia / 教育内容 / 优质 QA
+  关键: 学习率降到最低 (Chinchilla cosine 末尾)</code></pre>
+
+      <p>这就是 LLaMA-3 / Qwen-2 都用的"退火预训练 (cooldown)"策略，<strong>对小模型尤其有效</strong>。</p>
+
+      <h4>⑩ 实操：扩 minimind 数据集到 5GB 的最短路径</h4>
+
+      <pre><code class="language-bash"># 假设你想把现有 1.5GB pretrain_hq 扩到 ~5GB
+
+. .\learning\activate.ps1
+cd learning
+
+# 第 1 步: 中文百科 ~1 GB
+python enrich_pretrain_data.py --source zh_wiki --target-size-gb 1 `
+    --output ../dataset/extra_zh_wiki.jsonl
+
+# 第 2 步: 知乎问答 ~0.5 GB (增强对话风格)
+python enrich_pretrain_data.py --source zh_news --target-size-gb 0.5 `
+    --output ../dataset/extra_zh_news.jsonl
+
+# 第 3 步: Python 代码 ~1 GB (注入代码能力)
+python enrich_pretrain_data.py --source code_python --target-size-gb 1 `
+    --output ../dataset/extra_code.jsonl
+
+# 第 4 步: 高质量英文 ~0.5 GB
+python enrich_pretrain_data.py --source en_pile_mini --target-size-gb 0.5 `
+    --output ../dataset/extra_en.jsonl
+
+# 第 5 步: 合并 (Windows 用 type)
+type ..\dataset\pretrain_hq.jsonl ^
+     ..\dataset\extra_zh_wiki.jsonl ^
+     ..\dataset\extra_zh_news.jsonl ^
+     ..\dataset\extra_code.jsonl ^
+     ..\dataset\extra_en.jsonl &gt; ..\dataset\pretrain_5gb.jsonl
+
+# 第 6 步: 训练!
+cd ..\trainer
+python train_pretrain.py --data_path ..\dataset\pretrain_5gb.jsonl --epochs 1</code></pre>
+
+      <div class="callout warn">
+        <strong>⚠️ 注意事项：</strong>
+        <ul class="bullets">
+          <li>HuggingFace datasets 下载在国内可能慢/卡。建议设置 <code>$env:HF_ENDPOINT="https://hf-mirror.com"</code> 走镜像</li>
+          <li>第一次下载会缓存到 <code>~/.cache/huggingface/</code>，几个 GB 的盘空间要留够</li>
+          <li>对 26M 小模型，超过 3-5 GB 数据已经远超 Chinchilla 最优，<strong>边际收益很低</strong>。先验证小数据集流程跑通再加量</li>
+          <li>训练时间会按数据量线性增长。1.5 GB → 1.1 小时, 5 GB → ~3.7 小时（单 3090）</li>
+        </ul>
+      </div>
+
+      <div class="callout note">
+        <strong>📐 数据工程一句话总结：</strong>
+        <ul class="bullets">
+          <li><strong>量</strong>：按 Chinchilla = 20 × 参数量 token 数为最优</li>
+          <li><strong>质</strong>：长度 / 语言 / 去重 / 质量过滤 4 道工序不能省</li>
+          <li><strong>多样性</strong>：Wiki+CC+代码+论文 多源混合, 单一来源会让模型偏科</li>
+          <li><strong>合成 vs 真实</strong>：合成数据补特定能力 (推理、代码), 真实数据保多样性</li>
+          <li><strong>分阶段</strong>：通用 → 知识增强 → 高质量退火, 比一次性混合好</li>
         </ul>
       </div>
     </section>
