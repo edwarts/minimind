@@ -1134,6 +1134,7 @@ async function labProbe() {
           LAB.backend = 'online';
           LAB.apiBase = base;
           labSetBadge('online');
+          if (typeof e2eUpdateBackendBadge === 'function') e2eUpdateBackendBadge();
           return;
         }
       }
@@ -1142,6 +1143,7 @@ async function labProbe() {
   LAB.backend = 'offline';
   LAB.apiBase = '';
   labSetBadge('offline');
+  if (typeof e2eUpdateBackendBadge === 'function') e2eUpdateBackendBadge();
 }
 
 function labSetBadge(state) {
@@ -1824,7 +1826,42 @@ function e2eUpdateBackendBadge() {
   badge.style.fontSize = '11px';
 }
 
-function e2eTokenize(text) {
+/**
+ * E2E 分词. 优先调用后端真实 tokenizer; 不可用时降级到本地启发式.
+ * 返回 [{tok, id, real}], real=true 表示来自真实 tokenizer.
+ * @param {string} text
+ * @returns {Promise<{tok: string, id: number, real: boolean}[]>}
+ */
+async function e2eTokenize(text) {
+  // 先尝试后端
+  if (LAB && LAB.backend === 'online' && LAB.apiBase) {
+    try {
+      const r = await fetch(LAB.apiBase + '/api/tokenize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text })
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok && Array.isArray(j.tokens) && Array.isArray(j.ids)) {
+          // 真实模式: 用 minimind 真实 BPE 输出
+          return j.tokens.map((tok, i) => ({
+            tok,
+            id: j.ids[i],
+            real: true,
+          }));
+        }
+      }
+    } catch (e) {
+      // 网络失败, fall through 到本地
+    }
+  }
+  // 降级: 本地启发式分词
+  return e2eTokenizeLocal(text).map(t => ({ ...t, real: false }));
+}
+
+/** 同步的本地启发式分词 (前端模拟). */
+function e2eTokenizeLocal(text) {
   const tokens = [];
   let i = 0;
   while (i < text.length) {
@@ -1911,7 +1948,7 @@ function e2eTrainStart() {
   }
 }
 
-function e2eTrainStep() {
+async function e2eTrainStep() {
   if (!E2E.trainState) { e2eTrainStart(); return; }
   E2E.trainState.step += 1;
   const s = E2E.trainState.step;
@@ -1928,15 +1965,22 @@ function e2eTrainStep() {
   const body = stepEl.querySelector('.e2e-step-body');
 
   if (s === 1) {
-    const tokens = e2eTokenize(E2E.trainState.text);
+    body.innerHTML = '<p>⏳ 正在调用 tokenizer...</p>';
+    const tokens = await e2eTokenize(E2E.trainState.text);
     E2E.trainState.ids = tokens;
+    const isReal = tokens.length > 0 && tokens[0].real;
+    const sourceNote = isReal
+      ? '<span class="e2e-real-badge">🟢 真实 minimind tokenizer 输出</span>'
+      : '<span class="e2e-sim-badge">🟡 前端模拟分词 (启动后端可调真实 BPE, 见 §14.5)</span>';
     body.innerHTML =
-      '<p>输入文本: <code class="e2e-input-show">"' + escapeHtml(E2E.trainState.text) + '"</code> (' + E2E.trainState.text.length + ' 字符)</p>' +
+      '<p>输入文本: <code class="e2e-input-show">"' + escapeHtml(E2E.trainState.text) + '"</code> (' + E2E.trainState.text.length + ' 字符) &nbsp; ' + sourceNote + '</p>' +
       '<p>BPE 分词后得到 <strong>' + tokens.length + '</strong> 个 token:</p>' +
       '<div class="e2e-tokens">' + tokens.map((t, i) =>
-        '<div class="e2e-token-card"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span><span class="e2e-tok-pos">pos ' + i + '</span></div>'
+        '<div class="e2e-token-card ' + (t.real ? 'real' : '') + '"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span><span class="e2e-tok-pos">pos ' + i + '</span></div>'
       ).join('') + '</div>' +
-      '<p style="font-size:12px;color:var(--text-dim)">注: id 是前端模拟值, 真实 minimind tokenizer 走 BPE 表查询。启动后端可看真实 token id (见 §14.5.7)。</p>';
+      (isReal
+        ? '<p style="font-size:12px;color:var(--text-dim)">✅ 每个 id 都是 minimind 的真实 BPE 表查到的值, 范围 [0, 6400)。同样的输入下次跑还是这个 id。</p>'
+        : '<p style="font-size:12px;color:var(--text-dim)">⚠️ 启动后端 (<code>cd learning &amp;&amp; .\\start.ps1</code>) 后这里会切换成真实 minimind tokenizer。</p>');
   }
   else if (s === 2) {
     const tokens = E2E.trainState.ids;
@@ -2106,7 +2150,7 @@ function e2eInferStart() {
   }
 }
 
-function e2eInferStep() {
+async function e2eInferStep() {
   if (!E2E.inferState) { e2eInferStart(); return; }
   const st = E2E.inferState;
   st.step += 1;
@@ -2132,19 +2176,45 @@ function e2eInferStep() {
     document.getElementById('e2eInferStatus').textContent = '步骤 1 / 6 + 生成';
   }
   else if (s === 2) {
-    const fullTokens = [
-      { tok: '<|im_start|>', id: 1 },
-      { tok: 'user', id: e2eHashId('user') },
-      ...e2eTokenize(st.userQ),
-      { tok: '<|im_end|>', id: 2 },
-      { tok: '<|im_start|>', id: 1 },
-      { tok: 'assistant', id: e2eHashId('assistant') },
-    ];
+    body.innerHTML = '<p>⏳ 正在调用 tokenizer...</p>';
+    // 直接对完整 ChatML prompt 调真实 tokenizer (后端在线时), 离线时拼模板
+    let fullTokens;
+    let isReal = false;
+    if (LAB && LAB.backend === 'online' && LAB.apiBase) {
+      try {
+        const r = await fetch(LAB.apiBase + '/api/tokenize', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: st.prompt })
+        });
+        if (r.ok) {
+          const j = await r.json();
+          if (j.ok && Array.isArray(j.tokens)) {
+            fullTokens = j.tokens.map((tok, i) => ({ tok, id: j.ids[i], real: true }));
+            isReal = true;
+          }
+        }
+      } catch (e) { /* fall through */ }
+    }
+    if (!fullTokens) {
+      // 离线时拼装一个能体现 ChatML 结构的 token list
+      const inner = (await e2eTokenize(st.userQ)).map(t => ({ ...t, real: false }));
+      fullTokens = [
+        { tok: '<|im_start|>', id: 1, real: false, special: true },
+        { tok: 'user', id: e2eHashId('user'), real: false },
+        ...inner,
+        { tok: '<|im_end|>', id: 2, real: false, special: true },
+        { tok: '<|im_start|>', id: 1, real: false, special: true },
+        { tok: 'assistant', id: e2eHashId('assistant'), real: false },
+      ];
+    }
     st.promptIds = fullTokens;
+    const sourceNote = isReal
+      ? '<span class="e2e-real-badge">🟢 真实 minimind tokenizer</span>'
+      : '<span class="e2e-sim-badge">🟡 前端模拟</span>';
     body.innerHTML =
-      '<p>整个 prompt 切成 <strong>' + fullTokens.length + '</strong> 个 token:</p>' +
+      '<p>整个 prompt 切成 <strong>' + fullTokens.length + '</strong> 个 token &nbsp; ' + sourceNote + '</p>' +
       '<div class="e2e-tokens">' + fullTokens.map(t =>
-        '<div class="e2e-token-card ' + (t.id <= 2 ? 'special' : '') + '"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span></div>'
+        '<div class="e2e-token-card ' + ((t.id === 1 || t.id === 2 || t.special) ? 'special' : '') + ' ' + (t.real ? 'real' : '') + '"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span></div>'
       ).join('') + '</div>';
   }
   else if (s === 3) {
