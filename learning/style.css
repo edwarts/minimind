@@ -1911,6 +1911,454 @@ kbd {
   .finance-samples { grid-template-columns: 1fr; }
 }
 
+/* ===== §17 E2E 端到端演示 ===== */
+.e2e-config {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.e2e-config label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+}
+.e2e-config select, .e2e-config input[type="number"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.e2e-config input[readonly] {
+  background: var(--bg-card);
+  cursor: not-allowed;
+}
+
+.e2e-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin: 14px 0;
+}
+.e2e-input-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.e2e-train-presets {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.e2e-preset {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.e2e-preset:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.e2e-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+
+/* 步骤容器 */
+.e2e-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.e2e-step {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  opacity: .4;
+  transition: opacity .3s, border-color .3s, box-shadow .3s;
+}
+.e2e-step.done {
+  opacity: .85;
+  border-color: rgba(20, 184, 166, .4);
+}
+.e2e-step.active {
+  opacity: 1;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, .25);
+  background: linear-gradient(135deg, rgba(88, 166, 255, .04), transparent);
+}
+.e2e-step-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+.e2e-step-num {
+  display: inline-flex;
+  width: 24px; height: 24px;
+  border-radius: 50%;
+  background: var(--border);
+  color: var(--text);
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.e2e-step.done .e2e-step-num {
+  background: var(--good);
+  color: white;
+}
+.e2e-step.active .e2e-step-num {
+  background: linear-gradient(135deg, var(--grad-1), var(--grad-2));
+  color: white;
+}
+.e2e-step-body {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.e2e-step-body:empty {
+  display: none;
+}
+.e2e-step-body p {
+  margin: 4px 0;
+}
+.e2e-step-body pre {
+  margin: 6px 0;
+  font-size: 11.5px;
+}
+
+.e2e-input-show {
+  background: rgba(88, 166, 255, .12);
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: var(--accent);
+}
+
+/* Token 卡片 */
+.e2e-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.e2e-token-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 11px;
+  min-width: 48px;
+}
+.e2e-token-card.special {
+  background: linear-gradient(135deg, rgba(245, 158, 11, .15), transparent);
+  border-color: var(--hl);
+}
+.e2e-tok-text {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.e2e-tok-id {
+  color: var(--text-dim);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+}
+.e2e-tok-pos {
+  color: var(--grad-1);
+  font-size: 9px;
+}
+
+/* Embedding 表 */
+.e2e-embed-table {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 8px 0;
+  background: var(--bg-card);
+  border-radius: 6px;
+  padding: 6px;
+  overflow-x: auto;
+}
+.e2e-embed-head, .e2e-embed-row {
+  display: grid;
+  grid-template-columns: 50px 50px repeat(8, 64px) 30px;
+  gap: 2px;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+}
+.e2e-embed-head > div {
+  color: var(--text-dim);
+  text-align: center;
+  font-size: 10px;
+  padding: 2px 0;
+}
+.e2e-embed-row > div {
+  padding: 2px 4px;
+  border-radius: 3px;
+  text-align: center;
+}
+.e2e-emb-val {
+  color: var(--text);
+}
+
+/* X/Y 错位 */
+.e2e-xy {
+  background: var(--bg-card);
+  border-radius: 8px;
+  padding: 10px;
+  margin: 6px 0;
+}
+.e2e-xy-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+.e2e-xy-label {
+  width: 80px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.e2e-xy-tokens {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.e2e-xy-tok {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: ui-monospace, monospace;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.e2e-xy-tok.x { background: rgba(99, 102, 241, .15); border-color: var(--grad-1); }
+.e2e-xy-tok.y { background: rgba(20, 184, 166, .15); border-color: var(--grad-3); }
+.e2e-xy-tok.dim { opacity: .3; }
+
+/* 层 bars */
+.e2e-layer-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+}
+.e2e-layer-bar {
+  position: relative;
+  height: 22px;
+  background: var(--bg-card);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.e2e-layer-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, var(--grad-1), var(--grad-3));
+  opacity: .35;
+  transition: width .5s;
+}
+.e2e-layer-label {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+  padding: 4px 8px;
+  display: block;
+}
+
+/* logits */
+.e2e-logits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.e2e-logits-row {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 10px;
+  background: var(--bg-card);
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+.e2e-logits-input {
+  font-size: 12px;
+  color: var(--text);
+}
+.e2e-logits-input small { color: var(--text-dim); }
+.e2e-logits-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.e2e-logits-bar {
+  position: relative;
+  height: 20px;
+  background: var(--bg);
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+.e2e-logits-bar.correct {
+  border: 1px solid var(--good);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, .3);
+}
+.e2e-logits-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--text-dim);
+  opacity: .3;
+}
+.e2e-logits-bar.correct .e2e-logits-fill {
+  background: var(--good);
+  opacity: .5;
+}
+.e2e-logits-tok {
+  position: relative; z-index: 1;
+  padding-left: 8px;
+  font-size: 12px;
+  font-family: ui-monospace, monospace;
+}
+.e2e-logits-pct {
+  position: relative; z-index: 1;
+  margin-left: auto;
+  padding-right: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: ui-monospace, monospace;
+}
+
+/* Loss 表 */
+.e2e-loss-table {
+  background: var(--bg-card);
+  border-radius: 6px;
+  padding: 8px;
+}
+.e2e-loss-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-bottom: 1px dashed var(--border);
+  font-size: 12px;
+}
+.e2e-loss-row:last-child { border-bottom: none; }
+.e2e-loss-row.total {
+  background: rgba(20, 184, 166, .08);
+  margin-top: 4px;
+  border-radius: 4px;
+  border-bottom: none;
+}
+.e2e-loss-num { font-family: ui-monospace, monospace; color: var(--accent); }
+
+/* 梯度流 */
+.e2e-grad-flow {
+  background: var(--bg-card);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.e2e-update-summary {
+  background: rgba(88, 166, 255, .08);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+/* Prompt 展示 */
+.e2e-prompt-show {
+  background: var(--code-bg) !important;
+  padding: 8px 12px !important;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}
+
+/* 推理生成区 */
+.e2e-generated {
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 10px 14px;
+  font-size: 15px;
+  line-height: 1.8;
+  min-height: 36px;
+  font-family: -apple-system, "PingFang SC", sans-serif;
+}
+.e2e-gen-tok {
+  display: inline-block;
+  background: rgba(20, 184, 166, .15);
+  padding: 2px 6px;
+  border-radius: 3px;
+  margin: 0 2px;
+  animation: e2eGenFadeIn .3s ease-out forwards;
+  opacity: 0;
+}
+@keyframes e2eGenFadeIn {
+  0% { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.e2e-gen-cursor {
+  display: inline-block;
+  color: var(--accent);
+  animation: blink 1s infinite;
+}
+
+/* 最终回答气泡 */
+.e2e-final-answer { margin-top: 14px; }
+.e2e-final-bubble {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.e2e-final-q {
+  font-size: 14px;
+  background: rgba(99, 102, 241, .12);
+  padding: 8px 12px;
+  border-radius: 8px;
+  align-self: flex-end;
+  max-width: 80%;
+}
+.e2e-final-a {
+  font-size: 14px;
+  background: rgba(20, 184, 166, .12);
+  padding: 8px 12px;
+  border-radius: 8px;
+  align-self: flex-start;
+  max-width: 80%;
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

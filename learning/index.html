@@ -27,6 +27,7 @@
     <a href="#lab" class="nav-link">🧪 实验台</a>
     <a href="#finance" class="nav-link">💹 金融</a>
     <a href="#commands" class="nav-link">命令</a>
+    <a href="#e2e" class="nav-link">🎬 E2E</a>
     <a href="#glossary" class="nav-link">术语</a>
   </nav>
   <div class="theme-toggle" id="themeToggle">🌙</div>
@@ -94,7 +95,8 @@
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#params">⚙️ 15.5 训练参数全表</a></li>
-      <li><a href="#glossary">📘 16. 术语表</a></li>
+      <li><a href="#e2e">🎬 17. 端到端 E2E 演示</a></li>
+      <li><a href="#glossary">📘 18. 术语表</a></li>
     </ul>
   </aside>
 
@@ -3885,9 +3887,173 @@ python train_pretrain.py --from_resume 1</code></pre>
       </div>
     </section>
 
-    <!-- ============== Section 16: 术语表 ============== -->
+    <!-- ============== Section 17: 端到端 E2E 演示 ============== -->
+    <section id="e2e" class="section">
+      <h2><span class="num">17</span> 🎬 端到端 E2E 交互演示</h2>
+      <p>这是整本教程的"实验剧场"。你输入一段文本或问题，下面的面板会<strong>一步步播放</strong>模型实际经历的每个计算环节 ——
+        从字符切分、查表得 embedding、8 层 Transformer 的逐层演化、LM Head 投影、loss 计算、梯度更新（训练侧），
+        到 KV-Cache 续推、采样、逐 token 生成（推理侧）。配上数字、形状、概率分布，<em>所有理论都会变成可观察的现象</em>。</p>
+
+      <div class="callout">
+        <strong>🎛️ 共享配置面板（影响下面两个演示）：</strong>
+        <div class="e2e-config">
+          <label>模型变体
+            <select id="e2eVariant">
+              <option value="small">MiniMind2-Small (26M)</option>
+              <option value="base">MiniMind2 (104M)</option>
+              <option value="moe">MiniMind2-MoE (145M)</option>
+            </select>
+          </label>
+          <label>hidden_size
+            <input type="number" id="e2eHidden" value="512" readonly style="width:80px">
+          </label>
+          <label>layers
+            <input type="number" id="e2eLayers" value="8" readonly style="width:50px">
+          </label>
+          <label>vocab
+            <input type="number" id="e2eVocab" value="6400" readonly style="width:70px">
+          </label>
+          <label>temperature
+            <input type="range" id="e2eTemp" min="0.1" max="1.5" step="0.05" value="0.85" style="width:120px">
+            <span id="e2eTempVal">0.85</span>
+          </label>
+          <label>top_p
+            <input type="range" id="e2eTopP" min="0.1" max="1" step="0.05" value="0.85" style="width:100px">
+            <span id="e2eTopPVal">0.85</span>
+          </label>
+          <span id="e2eBackendBadge" class="lab-pill offline" style="font-size:11px">🟡 前端模拟模式</span>
+        </div>
+      </div>
+
+      <!-- ============= 🎓 训练演示 ============= -->
+      <h3 id="e2e-train">17.1 🎓 训练演示 —— 一段文本是如何被"学会"的</h3>
+      <div class="e2e-card">
+        <div class="e2e-input-row">
+          <label style="flex:1">
+            <strong>输入训练文本</strong>
+            <input type="text" id="e2eTrainText" value="中国的首都是北京"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px">
+          </label>
+          <div class="e2e-train-presets">
+            <button class="e2e-preset" data-text="中国的首都是北京">中国/北京</button>
+            <button class="e2e-preset" data-text="苹果公司由乔布斯创立">苹果/乔布斯</button>
+            <button class="e2e-preset" data-text="1 加 1 等于 2">数学</button>
+            <button class="e2e-preset" data-text="今天天气真好">日常</button>
+          </div>
+        </div>
+        <div class="e2e-controls">
+          <button id="e2eTrainStart" class="primary-btn">▶ 开始训练演示</button>
+          <button id="e2eTrainStep">→ 单步</button>
+          <button id="e2eTrainReset">↻ 重置</button>
+          <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="e2eTrainAuto" checked> 自动播放</label>
+          <span id="e2eTrainStatus" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+
+        <div class="e2e-steps" id="e2eTrainSteps">
+          <div class="e2e-step" data-step="1">
+            <div class="e2e-step-header"><span class="e2e-step-num">1</span> <strong>Tokenization</strong> — 文本 → token id 序列</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="2">
+            <div class="e2e-step-header"><span class="e2e-step-num">2</span> <strong>Embedding</strong> — 每个 id 查表得 512 维向量</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="3">
+            <div class="e2e-step-header"><span class="e2e-step-num">3</span> <strong>X / Y 错位</strong> — 准备 next-token prediction 的输入和标签</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="4">
+            <div class="e2e-step-header"><span class="e2e-step-num">4</span> <strong>8 层 Transformer Forward</strong> — 向量被逐层"理解"</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="5">
+            <div class="e2e-step-header"><span class="e2e-step-num">5</span> <strong>LM Head → Logits</strong> — 每个位置预测 6400 个候选词的概率</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="6">
+            <div class="e2e-step-header"><span class="e2e-step-num">6</span> <strong>Cross-Entropy Loss</strong> — 每个位置算"实际标签的负对数概率"</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="7">
+            <div class="e2e-step-header"><span class="e2e-step-num">7</span> <strong>反向传播 + 权重更新</strong> — AdamW 微调全部参数</div>
+            <div class="e2e-step-body"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============= 🔮 推理演示 ============= -->
+      <h3 id="e2e-infer">17.2 🔮 推理演示 —— 一个回答是如何被"生成"的</h3>
+      <div class="e2e-card">
+        <div class="e2e-input-row">
+          <label style="flex:1">
+            <strong>输入问题</strong>
+            <input type="text" id="e2eInferText" value="你好"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px">
+          </label>
+          <div class="e2e-train-presets">
+            <button class="e2e-preset infer" data-text="你好">你好</button>
+            <button class="e2e-preset infer" data-text="天空为什么是蓝色的">天空</button>
+            <button class="e2e-preset infer" data-text="1+1=?">1+1</button>
+            <button class="e2e-preset infer" data-text="介绍下北京">北京</button>
+          </div>
+        </div>
+        <div class="e2e-controls">
+          <button id="e2eInferStart" class="primary-btn">▶ 开始推理演示</button>
+          <button id="e2eInferStep">→ 生成下一个 token</button>
+          <button id="e2eInferReset">↻ 重置</button>
+          <label style="font-size:12px;color:var(--text-dim)"><input type="checkbox" id="e2eInferAuto" checked> 自动播放</label>
+          <span id="e2eInferStatus" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+
+        <div class="e2e-steps" id="e2eInferSteps">
+          <div class="e2e-step" data-step="1">
+            <div class="e2e-step-header"><span class="e2e-step-num">1</span> <strong>套 ChatML 模板</strong> — 把用户问题包成训练时见过的格式</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="2">
+            <div class="e2e-step-header"><span class="e2e-step-num">2</span> <strong>Tokenization</strong> — 完整 prompt 切成 token 序列</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="3">
+            <div class="e2e-step-header"><span class="e2e-step-num">3</span> <strong>第一次 Forward</strong> — 跑整个 prompt 得到最后位置的 logits</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="4">
+            <div class="e2e-step-header"><span class="e2e-step-num">4</span> <strong>温度 + top-p 采样</strong> — 从 6400 维概率分布中选一个 token</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="5">
+            <div class="e2e-step-header"><span class="e2e-step-num">5</span> <strong>KV-Cache 续推</strong> — 只把新 token 喂给模型, 复用前面的 K/V</div>
+            <div class="e2e-step-body"></div>
+          </div>
+          <div class="e2e-step" data-step="6">
+            <div class="e2e-step-header"><span class="e2e-step-num">6</span> <strong>循环生成</strong> — 重复 4-5 步直到 EOS 或达到 max_new_tokens</div>
+            <div class="e2e-step-body"></div>
+          </div>
+        </div>
+
+        <div class="e2e-final-answer" id="e2eFinalAnswer"></div>
+      </div>
+
+      <div class="callout note">
+        <strong>📌 关于"模拟模式" vs "真实模式"：</strong>
+        <ul class="bullets">
+          <li><strong>默认前端模拟</strong>：所有数值都用合理启发式生成，能体现 LLM 的全部数据流，无需后端</li>
+          <li>启动 <code>learning/server.py</code> 后端 + 加载了某个权重 → 自动切换"真实模式"，所有数字直接来自实际模型</li>
+          <li>真实模式下 step 3-6 都是真实 forward 出来的，logits 分布、采样、生成全部是模型在跑</li>
+        </ul>
+      </div>
+
+      <div class="callout">
+        <strong>🎯 这个演示的教学价值：</strong>
+        把 §3 ~ §6 学到的所有理论概念 (token / embedding / attention / logits / softmax / sampling) 串成一条<strong>可视的数据流</strong>。
+        反复跑几个不同的输入，你会自然地建立"小模型在内部如何思考"的直觉。
+      </div>
+    </section>
+
+    <!-- ============== Section 18: 术语表 ============== -->
     <section id="glossary" class="section">
-      <h2><span class="num">16</span> 术语表</h2>
+      <h2><span class="num">18</span> 术语表</h2>
       <div class="glossary">
         <div class="term"><dt>Token</dt><dd>分词后的最小处理单元。例如"北京"可能是 1 个 token，也可能被切成 2 个。</dd></div>
         <div class="term"><dt>Vocab Size</dt><dd>词表大小。MiniMind 用 6400，相比主流模型（3 万~15 万）极小，让 LM Head 占用参数极少。</dd></div>

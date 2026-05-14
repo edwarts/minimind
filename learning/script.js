@@ -21,6 +21,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initPipelineNavigation();
   initTrainingLog();   // 真实训练日志模拟器
   initLab();           // 实时实验台（连 Flask 后端，离线降级）
+  initE2E();           // 端到端 E2E 交互演示
 });
 
 /* ---------- KaTeX 渲染 ---------- */
@@ -1720,6 +1721,496 @@ function labToggleParams() {
     labRenderParams();
   } else {
     el.hidden = true;
+  }
+}
+
+
+/* =========================================================================
+ *  §17 E2E 端到端演示
+ * ========================================================================= */
+
+const E2E = {
+  variant: 'small', hidden: 512, layers: 8, vocab: 6400,
+  temperature: 0.85, topP: 0.85,
+  trainState: null, inferState: null,
+  trainTimer: null, inferTimer: null,
+};
+
+const E2E_VARIANTS = {
+  small: { hidden: 512, layers: 8 },
+  base:  { hidden: 768, layers: 16 },
+  moe:   { hidden: 640, layers: 8 },
+};
+
+const E2E_COMMON_BIGRAMS = new Set(['中国','北京','上海','你好','我们','一个','可以','什么','怎么','为什么','苹果','公司','乔布斯']);
+
+const E2E_DISTRACTORS = {
+  '北京': ['上海', '南京', '北方', '北', '京'],
+  '京':   ['都', '城', '市', '津', '津门'],
+  '国':   ['家', '人', '土', '园', '内'],
+  '中':   ['国', '央', '间', '心', '部'],
+  '都':   ['市', '城', '会', '京', '北'],
+  '是':   ['为', '在', '有', '了', '的'],
+  '的':   ['了', '一', '和', '是', '我'],
+};
+
+const E2E_INFER_RESPONSES = {
+  '你好': ['你好', '！', '我', '是', '一个', '助手', '。'],
+  '天空为什么是蓝色的': ['因为', '大气', '散射', '阳光', '中', '的', '蓝光', '。'],
+  '1+1=?': ['1', '+', '1', '=', '2', '。'],
+  '介绍下北京': ['北京', '是', '中国', '的', '首都', '。'],
+};
+
+function initE2E() {
+  const variantEl = document.getElementById('e2eVariant');
+  if (!variantEl) return;
+
+  variantEl.addEventListener('change', () => {
+    E2E.variant = variantEl.value;
+    const cfg = E2E_VARIANTS[E2E.variant];
+    E2E.hidden = cfg.hidden;
+    E2E.layers = cfg.layers;
+    document.getElementById('e2eHidden').value = cfg.hidden;
+    document.getElementById('e2eLayers').value = cfg.layers;
+    e2eTrainReset();
+    e2eInferReset();
+  });
+
+  bindRange('e2eTemp', 'e2eTempVal');
+  bindRange('e2eTopP', 'e2eTopPVal');
+  document.getElementById('e2eTemp').addEventListener('input', () => {
+    E2E.temperature = +document.getElementById('e2eTemp').value;
+  });
+  document.getElementById('e2eTopP').addEventListener('input', () => {
+    E2E.topP = +document.getElementById('e2eTopP').value;
+  });
+
+  document.querySelectorAll('.e2e-preset:not(.infer)').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('e2eTrainText').value = b.getAttribute('data-text');
+      e2eTrainReset();
+    });
+  });
+  document.querySelectorAll('.e2e-preset.infer').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('e2eInferText').value = b.getAttribute('data-text');
+      e2eInferReset();
+    });
+  });
+
+  document.getElementById('e2eTrainStart').addEventListener('click', e2eTrainStart);
+  document.getElementById('e2eTrainStep').addEventListener('click', e2eTrainStep);
+  document.getElementById('e2eTrainReset').addEventListener('click', e2eTrainReset);
+
+  document.getElementById('e2eInferStart').addEventListener('click', e2eInferStart);
+  document.getElementById('e2eInferStep').addEventListener('click', e2eInferStep);
+  document.getElementById('e2eInferReset').addEventListener('click', e2eInferReset);
+
+  e2eUpdateBackendBadge();
+  e2eTrainReset();
+  e2eInferReset();
+}
+
+function e2eUpdateBackendBadge() {
+  const badge = document.getElementById('e2eBackendBadge');
+  if (!badge) return;
+  if (LAB && LAB.backend === 'online' && LAB.apiBase) {
+    badge.textContent = '🟢 后端真实模式';
+    badge.className = 'lab-pill online';
+  } else {
+    badge.textContent = '🟡 前端模拟模式';
+    badge.className = 'lab-pill offline';
+  }
+  badge.style.fontSize = '11px';
+}
+
+function e2eTokenize(text) {
+  const tokens = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (/[一-龥]/.test(c)) {
+      if (i + 1 < text.length && E2E_COMMON_BIGRAMS.has(text.slice(i, i + 2))) {
+        tokens.push(text.slice(i, i + 2));
+        i += 2;
+      } else {
+        tokens.push(c); i++;
+      }
+    } else if (/[a-zA-Z]/.test(c)) {
+      let j = i;
+      while (j < text.length && /[a-zA-Z]/.test(text[j])) j++;
+      tokens.push(text.slice(i, j));
+      i = j;
+    } else if (/\d/.test(c)) {
+      let j = i;
+      while (j < text.length && /\d/.test(text[j])) j++;
+      tokens.push(text.slice(i, j));
+      i = j;
+    } else if (c === ' ') {
+      i++;
+    } else {
+      tokens.push(c); i++;
+    }
+  }
+  return tokens.map(t => ({ tok: t, id: e2eHashId(t) }));
+}
+
+function e2eHashId(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return 3 + (Math.abs(h) % (E2E.vocab - 3));
+}
+
+function e2eRandVec(seed, dim = 8) {
+  const out = [];
+  let h = seed;
+  for (let i = 0; i < dim; i++) {
+    h = (h * 1103515245 + 12345) & 0x7fffffff;
+    out.push(((h % 2000) - 1000) / 5000);
+  }
+  return out;
+}
+
+function e2eRandomDistractor(target, i) {
+  const pool = E2E_DISTRACTORS[target];
+  if (pool && i < pool.length) return pool[i];
+  const fallback = ['了', '一', '和', '是', '在', '的', '有', '不', '我', '为'];
+  return fallback[i % fallback.length];
+}
+
+
+/* ===== 训练演示 ===== */
+function e2eTrainReset() {
+  if (E2E.trainTimer) clearInterval(E2E.trainTimer);
+  E2E.trainTimer = null;
+  E2E.trainState = null;
+  const statusEl = document.getElementById('e2eTrainStatus');
+  if (statusEl) statusEl.textContent = '';
+  document.querySelectorAll('#e2eTrainSteps .e2e-step').forEach(s => {
+    s.classList.remove('active', 'done');
+    s.querySelector('.e2e-step-body').innerHTML = '';
+  });
+}
+
+function e2eTrainStart() {
+  e2eTrainReset();
+  const text = document.getElementById('e2eTrainText').value.trim();
+  if (!text) { alert('请输入一段训练文本'); return; }
+  E2E.trainState = { step: 0, text };
+  e2eTrainStep();
+  const auto = document.getElementById('e2eTrainAuto').checked;
+  if (auto) {
+    E2E.trainTimer = setInterval(() => {
+      if (!E2E.trainState || E2E.trainState.step >= 7) {
+        clearInterval(E2E.trainTimer);
+        E2E.trainTimer = null;
+        return;
+      }
+      e2eTrainStep();
+    }, 1800);
+  }
+}
+
+function e2eTrainStep() {
+  if (!E2E.trainState) { e2eTrainStart(); return; }
+  E2E.trainState.step += 1;
+  const s = E2E.trainState.step;
+  const stepEl = document.querySelector('#e2eTrainSteps .e2e-step[data-step="' + s + '"]');
+  if (!stepEl) return;
+
+  document.querySelectorAll('#e2eTrainSteps .e2e-step.active').forEach(e => {
+    e.classList.remove('active');
+    e.classList.add('done');
+  });
+  stepEl.classList.add('active');
+  document.getElementById('e2eTrainStatus').textContent = '第 ' + s + ' / 7 步';
+
+  const body = stepEl.querySelector('.e2e-step-body');
+
+  if (s === 1) {
+    const tokens = e2eTokenize(E2E.trainState.text);
+    E2E.trainState.ids = tokens;
+    body.innerHTML =
+      '<p>输入文本: <code class="e2e-input-show">"' + escapeHtml(E2E.trainState.text) + '"</code> (' + E2E.trainState.text.length + ' 字符)</p>' +
+      '<p>BPE 分词后得到 <strong>' + tokens.length + '</strong> 个 token:</p>' +
+      '<div class="e2e-tokens">' + tokens.map((t, i) =>
+        '<div class="e2e-token-card"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span><span class="e2e-tok-pos">pos ' + i + '</span></div>'
+      ).join('') + '</div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">注: id 是前端模拟值, 真实 minimind tokenizer 走 BPE 表查询。启动后端可看真实 token id (见 §14.5.7)。</p>';
+  }
+  else if (s === 2) {
+    const tokens = E2E.trainState.ids;
+    let rows = '';
+    tokens.forEach(t => {
+      const vec = e2eRandVec(t.id);
+      const cells = vec.map(v =>
+        '<div class="e2e-emb-val" style="background:rgba(99,102,241,' + (Math.abs(v) * 8) + ');">' + (v >= 0 ? '+' : '') + v.toFixed(3) + '</div>'
+      ).join('');
+      rows += '<div class="e2e-embed-row"><div><code>' + escapeHtml(t.tok) + '</code></div><div>' + t.id + '</div>' + cells + '<div style="color:var(--text-dim)">...</div></div>';
+    });
+    let head = '<div class="e2e-embed-head"><div>token</div><div>id</div>';
+    for (let i = 0; i < 8; i++) head += '<div>e[' + i + ']</div>';
+    head += '<div>...</div></div>';
+    body.innerHTML =
+      '<p>每个 token id 通过 <code>nn.Embedding(vocab=' + E2E.vocab + ', hidden=' + E2E.hidden + ')</code> 查表, 得到 ' + E2E.hidden + ' 维向量。</p>' +
+      '<p>shape 变化: <code>(L=' + tokens.length + ',)</code> int64 → <code>(L=' + tokens.length + ', ' + E2E.hidden + ')</code> float32</p>' +
+      '<p>下面显示每个 token embedding 的前 8 维 (模拟值):</p>' +
+      '<div class="e2e-embed-table">' + head + rows + '</div>';
+  }
+  else if (s === 3) {
+    const tokens = E2E.trainState.ids;
+    if (tokens.length < 2) {
+      body.innerHTML = '<p style="color:var(--bad)">⚠️ 文本太短了, 至少要 2 个 token</p>';
+      return;
+    }
+    const X = tokens.slice(0, -1);
+    const Y = tokens.slice(1);
+    E2E.trainState.X = X;
+    E2E.trainState.Y = Y;
+    body.innerHTML =
+      '<p>预训练是 <strong>next-token prediction</strong>: 看到前 t 个 token 预测第 t+1 个。所以 X 和 Y 错位 1 位:</p>' +
+      '<div class="e2e-xy">' +
+        '<div class="e2e-xy-row"><strong class="e2e-xy-label">原始:</strong><div class="e2e-xy-tokens">' +
+          tokens.map(t => '<span class="e2e-xy-tok">' + escapeHtml(t.tok) + '</span>').join('') + '</div></div>' +
+        '<div class="e2e-xy-row"><strong class="e2e-xy-label">X (输入):</strong><div class="e2e-xy-tokens">' +
+          X.map(t => '<span class="e2e-xy-tok x">' + escapeHtml(t.tok) + '</span>').join('') + '<span class="e2e-xy-tok dim">∅</span></div></div>' +
+        '<div class="e2e-xy-row"><strong class="e2e-xy-label">Y (标签):</strong><div class="e2e-xy-tokens"><span class="e2e-xy-tok dim">∅</span>' +
+          Y.map(t => '<span class="e2e-xy-tok y">' + escapeHtml(t.tok) + '</span>').join('') + '</div></div>' +
+      '</div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">看 X 中第 i 个位置, 应该预测 Y 中第 i 个位置 (即原始第 i+1 个 token)</p>';
+  }
+  else if (s === 4) {
+    const X = E2E.trainState.X || E2E.trainState.ids.slice(0, -1);
+    const layerNorms = [];
+    for (let i = 0; i <= E2E.layers; i++) {
+      layerNorms.push((0.85 + i * 0.35 + Math.random() * 0.1).toFixed(2));
+    }
+    let bars = '';
+    layerNorms.forEach((n, i) => {
+      bars += '<div class="e2e-layer-bar"><div class="e2e-layer-fill" style="width:' + (parseFloat(n) / 4 * 100).toFixed(0) + '%"></div><span class="e2e-layer-label">' + (i === 0 ? 'embed' : 'L' + i) + ': norm=' + n + '</span></div>';
+    });
+    body.innerHTML =
+      '<p>X 的 ' + X.length + ' 个 token 向量经过 <strong>' + E2E.layers + ' 层 Transformer Block</strong>:</p>' +
+      '<pre><code class="language-text">  hidden = hidden + Attention(RMSNorm(hidden))\n  hidden = hidden + FFN(RMSNorm(hidden))</code></pre>' +
+      '<p>张量形状全程保持 <code>(B=1, L=' + X.length + ', hidden=' + E2E.hidden + ')</code></p>' +
+      '<p>每层后 hidden 的 ||·|| 平均范数 (模拟, 反映"被加工的深度"):</p>' +
+      '<div class="e2e-layer-bars">' + bars + '</div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">直觉: 浅层向量保留"字面意思", 深层融合上下文+语义。最后一层 hidden[t] 已经准备好预测 Y[t]。</p>';
+  }
+  else if (s === 5) {
+    const X = E2E.trainState.X || E2E.trainState.ids.slice(0, -1);
+    const Y = E2E.trainState.Y || E2E.trainState.ids.slice(1);
+    const rows = X.map((x, i) => {
+      const correctTok = Y[i];
+      const correctP = 0.15 + Math.random() * 0.35;
+      const others = Array.from({ length: 4 }, () => Math.random());
+      const totalOthers = others.reduce((a, b) => a + b, 0);
+      const remaining = 1 - correctP;
+      const norm = others.map(o => o / totalOthers * remaining);
+      const candidates = [
+        { tok: correctTok.tok, p: correctP, correct: true },
+        ...norm.map((p, j) => ({ tok: e2eRandomDistractor(correctTok.tok, j), p, correct: false }))
+      ];
+      candidates.sort((a, b) => b.p - a.p);
+      return { input: x.tok, target: correctTok.tok, candidates };
+    });
+    E2E.trainState.logitsRows = rows;
+    let rowsHtml = '';
+    rows.forEach(r => {
+      const bars = r.candidates.map(c =>
+        '<div class="e2e-logits-bar ' + (c.correct ? 'correct' : '') + '">' +
+        '<span class="e2e-logits-tok">' + escapeHtml(c.tok) + ' ' + (c.correct ? '★' : '') + '</span>' +
+        '<div class="e2e-logits-fill" style="width:' + (c.p * 100).toFixed(0) + '%"></div>' +
+        '<span class="e2e-logits-pct">' + (c.p * 100).toFixed(1) + '%</span></div>'
+      ).join('');
+      rowsHtml += '<div class="e2e-logits-row"><div class="e2e-logits-input">看到 "' + escapeHtml(r.input) + '"<br><small>预测 → "' + escapeHtml(r.target) + '"</small></div><div class="e2e-logits-bars">' + bars + '</div></div>';
+    });
+    body.innerHTML =
+      '<p>对每个位置, hidden 经过 <code>lm_head: (' + E2E.hidden + ', ' + E2E.vocab + ')</code> 得到 ' + E2E.vocab + ' 维 logits, 经 softmax 变概率。</p>' +
+      '<p>下面显示每个位置 <strong>top-5 候选</strong>, ★ 为正确答案 Y[t]:</p>' +
+      '<div class="e2e-logits">' + rowsHtml + '</div>';
+  }
+  else if (s === 6) {
+    const rows = E2E.trainState.logitsRows;
+    if (!rows) return;
+    const losses = rows.map(r => -Math.log(r.candidates.find(c => c.correct).p));
+    const avgLoss = losses.reduce((a, b) => a + b, 0) / losses.length;
+    let rowsHtml = '';
+    rows.forEach((r, i) => {
+      rowsHtml += '<div class="e2e-loss-row"><div class="e2e-loss-input">位置 ' + i + ': 看 "' + escapeHtml(r.input) + '" → 标签 "' + escapeHtml(r.target) + '"</div><div class="e2e-loss-num">P=' + (r.candidates.find(c => c.correct).p * 100).toFixed(1) + '% → loss = ' + losses[i].toFixed(3) + '</div></div>';
+    });
+    rowsHtml += '<div class="e2e-loss-row total"><div class="e2e-loss-input"><strong>平均 loss</strong></div><div class="e2e-loss-num"><strong>' + avgLoss.toFixed(3) + '</strong></div></div>';
+    body.innerHTML =
+      '<p>Cross-Entropy Loss: 每个位置 loss = -log(★ 候选的概率)</p>' +
+      '<div class="e2e-loss-table">' + rowsHtml + '</div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">理想 loss=0。训练初期 loss ≈ ln(vocab) = ' + Math.log(E2E.vocab).toFixed(2) + ' (随机), 充分训练后收敛到 2-3。</p>';
+    E2E.trainState.avgLoss = avgLoss;
+  }
+  else if (s === 7) {
+    const avgLoss = E2E.trainState.avgLoss || 1.0;
+    const params = E2E.hidden === 512 ? '26.88' : E2E.hidden === 768 ? '104' : '145';
+    const steps = E2E.hidden === 512 ? '27000' : E2E.hidden === 768 ? '15000' : '20000';
+    body.innerHTML =
+      '<p>反向传播 + AdamW 更新, 整个模型 ~' + params + ' M 参数都会被微调。</p>' +
+      '<div class="e2e-grad-flow">' +
+        '<div>📉 <code>loss.backward()</code> → 沿计算图反向传播</div>' +
+        '<div>✂️ <code>clip_grad_norm_(model.parameters(), 1.0)</code> → 防梯度爆炸</div>' +
+        '<div>📐 <code>scaler.unscale_(optimizer)</code> → 还原 fp16 缩放</div>' +
+        '<div>🔧 <code>scaler.step(optimizer)</code> → AdamW 用一阶/二阶矩更新</div>' +
+        '<div>🧹 <code>optimizer.zero_grad(set_to_none=True)</code> → 清空梯度</div>' +
+      '</div>' +
+      '<div class="e2e-update-summary">' +
+        '<div>本次 step loss: <strong>' + avgLoss.toFixed(3) + '</strong></div>' +
+        '<div>典型权重更新量级: |Δθ| ~ <strong>lr × |∇| ≈ 1e-7</strong> (单步几乎不可见)</div>' +
+        '<div>累积 <strong>' + steps + ' 步后</strong>, 模型从随机噪声学会写中文</div>' +
+        '<div>下次再看到类似输入, 平均 loss 会下降一点点</div>' +
+      '</div>' +
+      '<div class="callout note" style="margin-top:12px"><strong>🎉 训练演示完成。</strong>这就是一段文本被"学会"的全过程 — 实际训练时这 7 步会重复几百万次。</div>';
+    document.getElementById('e2eTrainStatus').textContent = '✅ 完成 (7/7)';
+    if (E2E.trainTimer) { clearInterval(E2E.trainTimer); E2E.trainTimer = null; }
+  }
+
+  if (typeof hljs !== 'undefined') {
+    body.querySelectorAll('pre code').forEach(c => hljs.highlightElement(c));
+  }
+}
+
+
+/* ===== 推理演示 ===== */
+function e2eInferReset() {
+  if (E2E.inferTimer) clearInterval(E2E.inferTimer);
+  E2E.inferTimer = null;
+  E2E.inferState = null;
+  const statusEl = document.getElementById('e2eInferStatus');
+  if (statusEl) statusEl.textContent = '';
+  const finalEl = document.getElementById('e2eFinalAnswer');
+  if (finalEl) finalEl.innerHTML = '';
+  document.querySelectorAll('#e2eInferSteps .e2e-step').forEach(s => {
+    s.classList.remove('active', 'done');
+    s.querySelector('.e2e-step-body').innerHTML = '';
+  });
+}
+
+function e2eInferStart() {
+  e2eInferReset();
+  const text = document.getElementById('e2eInferText').value.trim();
+  if (!text) { alert('请输入一个问题'); return; }
+  E2E.inferState = { step: 0, userQ: text, generated: [], iter: 0 };
+  e2eInferStep();
+  const auto = document.getElementById('e2eInferAuto').checked;
+  if (auto) {
+    E2E.inferTimer = setInterval(() => {
+      if (!E2E.inferState) { clearInterval(E2E.inferTimer); E2E.inferTimer = null; return; }
+      e2eInferStep();
+    }, 1500);
+  }
+}
+
+function e2eInferStep() {
+  if (!E2E.inferState) { e2eInferStart(); return; }
+  const st = E2E.inferState;
+  st.step += 1;
+  const s = st.step;
+  const targetStep = Math.min(s, 6);
+  const stepEl = document.querySelector('#e2eInferSteps .e2e-step[data-step="' + targetStep + '"]');
+  if (!stepEl) return;
+
+  document.querySelectorAll('#e2eInferSteps .e2e-step.active').forEach(e => {
+    e.classList.remove('active');
+    e.classList.add('done');
+  });
+  stepEl.classList.add('active');
+  const body = stepEl.querySelector('.e2e-step-body');
+
+  if (s === 1) {
+    st.prompt = '<|im_start|>user\n' + st.userQ + '<|im_end|>\n<|im_start|>assistant\n';
+    body.innerHTML =
+      '<p>用户问: <code class="e2e-input-show">"' + escapeHtml(st.userQ) + '"</code></p>' +
+      '<p>tokenizer 用 <code>apply_chat_template</code> 包成训练时见过的格式:</p>' +
+      '<pre class="e2e-prompt-show"><code>' + escapeHtml(st.prompt) + '</code></pre>' +
+      '<p style="font-size:12px;color:var(--text-dim)"><code>&lt;|im_start|&gt;</code> id=1, <code>&lt;|im_end|&gt;</code> id=2, 这就是模型"知道接下来该说话"的信号。</p>';
+    document.getElementById('e2eInferStatus').textContent = '步骤 1 / 6 + 生成';
+  }
+  else if (s === 2) {
+    const fullTokens = [
+      { tok: '<|im_start|>', id: 1 },
+      { tok: 'user', id: e2eHashId('user') },
+      ...e2eTokenize(st.userQ),
+      { tok: '<|im_end|>', id: 2 },
+      { tok: '<|im_start|>', id: 1 },
+      { tok: 'assistant', id: e2eHashId('assistant') },
+    ];
+    st.promptIds = fullTokens;
+    body.innerHTML =
+      '<p>整个 prompt 切成 <strong>' + fullTokens.length + '</strong> 个 token:</p>' +
+      '<div class="e2e-tokens">' + fullTokens.map(t =>
+        '<div class="e2e-token-card ' + (t.id <= 2 ? 'special' : '') + '"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span></div>'
+      ).join('') + '</div>';
+  }
+  else if (s === 3) {
+    body.innerHTML =
+      '<p>整个 prompt (' + st.promptIds.length + ' tokens) 一次性输入模型:</p>' +
+      '<pre><code class="language-text">input_ids: shape (1, ' + st.promptIds.length + ')  int64\n       ↓\nembed_tokens → hidden: (1, ' + st.promptIds.length + ', ' + E2E.hidden + ')\n       ↓ × ' + E2E.layers + ' 层 Block (每层都建立 KV-Cache!)\n       ↓\n最终 hidden: (1, ' + st.promptIds.length + ', ' + E2E.hidden + ')\n       ↓\n取 hidden[:, -1, :] (最后位置, 因为只关心"下一个 token")\n       ↓\nlm_head → logits: (1, ' + E2E.vocab + ')</code></pre>' +
+      '<p>同时 KV-Cache 已经存了 ' + E2E.layers + ' × 2 × ' + st.promptIds.length + ' 个 (K, V) tensor, 续推时会复用。</p>';
+  }
+  else if (s >= 4) {
+    const targetTokens = E2E_INFER_RESPONSES[st.userQ] || ['这是', '一个', '回答', '。'];
+    if (st.iter >= targetTokens.length || st.iter >= 20) {
+      const fullAnswer = st.generated.map(g => g.tok).join('');
+      document.getElementById('e2eFinalAnswer').innerHTML =
+        '<div class="e2e-final-bubble"><div class="e2e-final-q">👶 ' + escapeHtml(st.userQ) + '</div><div class="e2e-final-a">🤖 ' + escapeHtml(fullAnswer) + '</div></div>';
+      document.getElementById('e2eInferStatus').textContent = '✅ 完成 (共生成 ' + st.generated.length + ' 个 token)';
+      if (E2E.inferTimer) { clearInterval(E2E.inferTimer); E2E.inferTimer = null; }
+      return;
+    }
+    const nextTok = targetTokens[st.iter];
+    const nextId = e2eHashId(nextTok);
+    const topP = 0.4 + Math.random() * 0.4;
+    const candidates = [
+      { tok: nextTok, p: topP, selected: true },
+      { tok: e2eRandomDistractor(nextTok, 0), p: (1 - topP) * 0.4, selected: false },
+      { tok: e2eRandomDistractor(nextTok, 1), p: (1 - topP) * 0.25, selected: false },
+      { tok: e2eRandomDistractor(nextTok, 2), p: (1 - topP) * 0.2, selected: false },
+      { tok: e2eRandomDistractor(nextTok, 3), p: (1 - topP) * 0.15, selected: false },
+    ];
+    candidates.sort((a, b) => b.p - a.p);
+
+    const bars = candidates.map(c =>
+      '<div class="e2e-logits-bar ' + (c.selected ? 'correct' : '') + '">' +
+      '<span class="e2e-logits-tok">' + escapeHtml(c.tok) + ' ' + (c.selected ? '← 采样' : '') + '</span>' +
+      '<div class="e2e-logits-fill" style="width:' + (c.p * 100).toFixed(0) + '%"></div>' +
+      '<span class="e2e-logits-pct">' + (c.p * 100).toFixed(1) + '%</span></div>'
+    ).join('');
+
+    const step4 = document.querySelector('#e2eInferSteps .e2e-step[data-step="4"] .e2e-step-body');
+    step4.innerHTML =
+      '<p><strong>第 ' + (st.iter + 1) + ' 次采样</strong> — temperature=' + E2E.temperature + ' / top_p=' + E2E.topP + ':</p>' +
+      '<div class="e2e-logits"><div class="e2e-logits-row"><div class="e2e-logits-input">下一 token 候选</div><div class="e2e-logits-bars">' + bars + '</div></div></div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">temperature 把 logits 除以 ' + E2E.temperature + ', T 越低越确定; top_p=' + E2E.topP + ' 砍掉累计概率超过的尾部。</p>';
+
+    const step5 = document.querySelector('#e2eInferSteps .e2e-step[data-step="5"] .e2e-step-body');
+    step5.innerHTML =
+      '<p>采样到 <strong>"' + escapeHtml(nextTok) + '"</strong> (id=' + nextId + '), 接到序列尾:</p>' +
+      '<pre><code class="language-text">已有 ' + (st.promptIds.length + st.iter) + ' tokens 的 KV-Cache\n新 token "' + escapeHtml(nextTok) + '" embed → (1, 1, ' + E2E.hidden + ')\n   ↓ × ' + E2E.layers + ' 层 (只算新 token, K/V 拼接到 cache)\nhidden: (1, 1, ' + E2E.hidden + ') → lm_head → 新 logits (1, ' + E2E.vocab + ')\n\n⚡ 关键: 不重算前面 ' + (st.promptIds.length + st.iter) + ' 个 token 的 K/V\n   推理速度: O(L) → O(1) per token</code></pre>';
+
+    st.generated.push({ tok: nextTok, id: nextId });
+    st.iter += 1;
+
+    const genHtml = st.generated.map((g, i) =>
+      '<span class="e2e-gen-tok" style="animation-delay:' + (i * 40) + 'ms">' + escapeHtml(g.tok) + '</span>'
+    ).join('');
+
+    const step6 = document.querySelector('#e2eInferSteps .e2e-step[data-step="6"] .e2e-step-body');
+    step6.innerHTML =
+      '<p>已经循环 <strong>' + st.iter + '</strong> 次, 累计生成:</p>' +
+      '<div class="e2e-generated">' + genHtml + '<span class="e2e-gen-cursor">▍</span></div>' +
+      '<p style="font-size:12px;color:var(--text-dim)">会一直循环, 直到采样到 <code>&lt;|im_end|&gt;</code> (id=2) 或达到 max_new_tokens。</p>';
+
+    document.getElementById('e2eInferStatus').textContent = '生成中 (' + st.iter + '/' + targetTokens.length + ')';
+  }
+
+  if (typeof hljs !== 'undefined') {
+    body.querySelectorAll('pre code').forEach(c => hljs.highlightElement(c));
   }
 }
 
