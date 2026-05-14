@@ -53,6 +53,7 @@
           <li><a href="#arch-mlp">3.5 SwiGLU MLP</a></li>
           <li><a href="#arch-deep-dive">🔬 3.6 一个 token 的完整旅程</a></li>
           <li><a href="#arch-embedding-deep-dive">🔬 3.7 文本→向量 Embedding 详解</a></li>
+          <li><a href="#arch-dim-guide">🔬 3.8 维度参数完全指南 (dim 怎么定)</a></li>
         </ul>
       </li>
       <li><a href="#pipeline">🔁 4. 训练流程总览</a></li>
@@ -1100,6 +1101,301 @@ next_id   shape: (1, 1)   值 = 某个 ∈ [0, 6400)</code></pre>
           <li>LM Head（与 Embedding 共享权重）<strong>用内积衡量"hidden 像谁"</strong>，输出 6400 维 logits</li>
           <li>取 logits.argmax 或采样 → 得到下一个 token id → 喂回模型 → 自回归生成</li>
         </ul>
+      </div>
+
+      <h3 id="arch-dim-guide">3.8 🔬 深度专题：模型维度参数完全指南（dim 是怎么定的？）</h3>
+
+      <p>你会在 minimind / LLaMA / Qwen 的代码里看到一堆名字带 "dim" 或 "size" 的参数：<code>hidden_size</code>、
+        <code>head_dim</code>、<code>intermediate_size</code>、<code>num_attention_heads</code>、
+        <code>num_key_value_heads</code>、<code>vocab_size</code>、<code>rank</code>...
+        它们 <strong>互相约束</strong>，改一个往往要联动改另几个。这一节把全部维度参数的来龙去脉讲清楚。</p>
+
+      <h4>① 总图：8 个维度参数 + 它们的关系</h4>
+
+      <pre class="tree"><code><span class="tree-key">硬约束的维度 (必须满足等式)</span>
+   hidden_size                        = 512       <span class="tree-cm"># 主维度</span>
+   num_attention_heads                = 8         <span class="tree-cm"># Q 头数</span>
+   num_key_value_heads                = 2         <span class="tree-cm"># KV 头数 (GQA)</span>
+   head_dim = hidden_size / num_attention_heads   <span class="tree-cm"># = 64 (推导值)</span>
+   n_rep    = num_attention_heads / num_key_value_heads  <span class="tree-cm"># = 4 (推导值)</span>
+
+   <span class="tree-cm">约束 1: hidden_size % num_attention_heads == 0   ← 否则切不出整齐的头</span>
+   <span class="tree-cm">约束 2: num_attention_heads % num_key_value_heads == 0  ← 否则 GQA 切不均</span>
+   <span class="tree-cm">约束 3: head_dim 通常取 64 或 128 (匹配 Flash Attention 内核)</span>
+
+<span class="tree-key">FFN 维度 (启发式公式推导)</span>
+   intermediate_size = round_to_64(hidden_size * 8 / 3)   <span class="tree-cm"># MiniMind 公式</span>
+   例: hidden=512 → 8/3 × 512 = 1365.3 → round_up_64(1365) = 1408
+       hidden=768 → 8/3 × 768 = 2048   → round_up_64(2048) = 2048
+
+<span class="tree-key">词表维度 (业务驱动)</span>
+   vocab_size = 6400   <span class="tree-cm"># 由分词器训练时决定, 与模型独立</span>
+
+<span class="tree-key">深度参数</span>
+   num_hidden_layers = 8 (Small) / 16 (Base)   <span class="tree-cm"># 层数</span>
+
+<span class="tree-key">序列维度</span>
+   max_position_embeddings = 32768   <span class="tree-cm"># RoPE 预算到这个长度</span>
+   max_seq_len             = 训练时 512 / 1024 / 2048   <span class="tree-cm"># 实际训练截断</span>
+
+<span class="tree-key">LoRA 维度 (训练时附加)</span>
+   rank = 8   <span class="tree-cm"># LoRA 的秩, 越大越接近 full fine-tune</span></code></pre>
+
+      <h4>② 主角：hidden_size 是怎么定的？</h4>
+
+      <p><strong>hidden_size 是控制模型大小的主旋钮</strong>。模型总参数量 ≈ 12 × layers × hidden² + 2 × vocab × hidden（embedding+head）。增加它，模型容量呈 <em>平方</em> 增长。</p>
+
+      <p>实际选择有几个常见数值：</p>
+
+      <table class="data-table">
+        <thead><tr><th>hidden</th><th>典型用例</th><th>每层参数</th><th>head_dim 选项</th></tr></thead>
+        <tbody>
+          <tr><td>256</td><td>nano 玩具模型 (~6M)</td><td>~0.5M</td><td>32 × 8 头</td></tr>
+          <tr><td><strong>512</strong></td><td><strong>MiniMind2-Small</strong> (~26M)</td><td>~2.8M</td><td><strong>64 × 8 头</strong></td></tr>
+          <tr><td>640</td><td><strong>MiniMind2-MoE</strong> (~145M)</td><td>~3.4M (Dense) 或 16.6M (MoE)</td><td>80 × 8 头</td></tr>
+          <tr><td><strong>768</strong></td><td><strong>MiniMind2</strong> (~104M)<br>GPT-2 small (124M)</td><td>~6.3M</td><td><strong>64 × 12 头</strong> 或 96 × 8 头</td></tr>
+          <tr><td>1024</td><td>GPT-2 medium (350M)<br>Qwen-0.5B</td><td>~11M</td><td>64 × 16 头 / 128 × 8 头</td></tr>
+          <tr><td>2048</td><td>LLaMA-1B / Qwen-1.5B</td><td>~46M</td><td>128 × 16 头</td></tr>
+          <tr><td>4096</td><td>LLaMA-7B / Qwen-7B</td><td>~180M</td><td>128 × 32 头</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>规律：</strong>hidden 通常取 64 的倍数（GPU 内核友好），头数取 8 的倍数（流水线友好）。</p>
+
+      <h4>③ 怎么选头数？head_dim 的"魔法值" 64 / 128</h4>
+
+      <p><code>head_dim</code> 是 hidden_size 切成多少头 <strong>之后每个头的维度</strong>：</p>
+
+      <div class="formula">\[ \text{head\_dim} = \frac{\text{hidden\_size}}{\text{num\_attention\_heads}} \]</div>
+
+      <p>为什么常见值是 64 或 128，不是 50 或 100？</p>
+
+      <ul class="bullets">
+        <li><strong>Flash Attention v2/v3</strong> 内核对 head_dim ∈ {32, 64, 96, 128, 160, 192, 224, 256} 有专门优化，其他值会 fallback 到慢路径</li>
+        <li><strong>64</strong> 在 Ampere/Hopper GPU 上对应一个 warp 的 swizzle 模式，吞吐量最高</li>
+        <li><strong>128</strong> 对长序列（4K+）更好，因为更大的 head_dim 摊薄了 softmax 开销</li>
+        <li>反例：BERT-base 用 64 × 12 头 = 768（hidden 768, 头数 12, head_dim 64）—— 经典配置就是这样诞生的</li>
+      </ul>
+
+      <h4>④ MiniMind 的 Attention 头数代码</h4>
+
+      <pre><code class="language-python"># model/model_minimind.py:153-158
+class Attention(nn.Module):
+    def __init__(self, args):
+        super().__init__()
+        # 容错: 没指定 KV 头数时退化为 MHA (KV 头数 = Q 头数)
+        self.num_key_value_heads = args.num_attention_heads if args.num_key_value_heads is None else args.num_key_value_heads
+        # ⚠️ 关键断言: Q 头数必须能被 KV 头数整除
+        assert args.num_attention_heads % self.num_key_value_heads == 0
+        self.n_local_heads    = args.num_attention_heads        # Q 头数 8
+        self.n_local_kv_heads = self.num_key_value_heads        # KV 头数 2
+        self.n_rep            = self.n_local_heads // self.n_local_kv_heads   # 复制比 4
+        # ⚠️ 这一行隐含: hidden_size 必须能被 num_attention_heads 整除
+        self.head_dim         = args.hidden_size // args.num_attention_heads  # 64
+
+        # Q/K/V 投影矩阵的输出维度都基于 head_dim 推导:
+        self.q_proj = nn.Linear(args.hidden_size, args.num_attention_heads    * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(args.hidden_size, args.num_key_value_heads    * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(args.hidden_size, args.num_key_value_heads    * self.head_dim, bias=False)</code></pre>
+
+      <h4>⑤ KV 头数 = 2 的来历（GQA 的甜点）</h4>
+
+      <p>这是个权衡问题。<strong>KV 头数选项有三种极端</strong>：</p>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>KV 头数</th><th>KV-Cache 大小</th><th>质量</th></tr></thead>
+        <tbody>
+          <tr><td>Multi-Head Attention (MHA)</td><td>= Q 头数 (8)</td><td>大 (1x)</td><td>最好</td></tr>
+          <tr><td><strong>Grouped-Query (GQA)</strong></td><td><strong>1-8 之间 (本项目=2)</strong></td><td><strong>中 (1/4)</strong></td><td><strong>几乎和 MHA 一样</strong></td></tr>
+          <tr><td>Multi-Query Attention (MQA)</td><td>= 1</td><td>极小 (1/8)</td><td>会下降</td></tr>
+        </tbody>
+      </table>
+
+      <p>MiniMind 选 2 是 LLaMA-2 / Qwen 都用的经验值：<strong>4 倍 KV 压缩，质量损失 &lt;1%</strong>。
+        长上下文场景下（10K+ tokens），KV-Cache 会主导显存占用，这里省 4 倍非常关键。</p>
+
+      <h4>⑥ FFN intermediate_size 为什么是 8/3 × hidden？</h4>
+
+      <p>来自 LLaMA 论文的<strong>启发式公式</strong>，目的是 <em>让 SwiGLU FFN 的参数量与传统 ReLU FFN 持平</em>：</p>
+
+      <p>传统 ReLU FFN（GPT-1 时代）：</p>
+      <div class="formula">\[ \text{FFN}(x) = W_2 \cdot \text{ReLU}(W_1 x), \quad W_1 \in \mathbb{R}^{4H \times H}, W_2 \in \mathbb{R}^{H \times 4H} \]</div>
+      <p>有 2 个矩阵，intermediate_size = 4×H，总参数 = 2 × 4H² = <strong>8H²</strong></p>
+
+      <p>SwiGLU FFN（LLaMA / MiniMind）：</p>
+      <div class="formula">\[ \text{FFN}(x) = W_{down}\big( \text{SiLU}(W_{gate} x) \odot W_{up} x \big) \]</div>
+      <p>有 <em>3 个矩阵</em>（多了 gate）。如果还用 intermediate_size=4H，总参数 = 3 × 4H² = 12H²，多 50%。</p>
+
+      <p>为了保持参数量约 8H²，需要让 intermediate_size = <strong>8/3 × H</strong>：</p>
+      <div class="formula">\[ 3 \times H \times \text{intermediate\_size} \approx 8H^2 \implies \text{intermediate\_size} \approx \tfrac{8}{3}H \]</div>
+
+      <h4>⑦ MiniMind 的 intermediate_size 自动推导代码</h4>
+
+      <pre><code class="language-python"># model/model_minimind.py:222-224
+class FeedForward(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        if config.intermediate_size is None:                       # 未指定时自动算
+            intermediate_size = int(config.hidden_size * 8 / 3)    # 启发式 8/3
+            config.intermediate_size = 64 * ((intermediate_size + 64 - 1) // 64)
+            # ↑ round up 到 64 的倍数 (对齐 GPU SIMD)
+
+# 实际推导值:
+# hidden=256:  256 * 8/3 = 682.7  →  round_up_64 = 704
+# hidden=512:  512 * 8/3 = 1365.3 →  round_up_64 = 1408    ← MiniMind2-Small
+# hidden=640:  640 * 8/3 = 1706.7 →  round_up_64 = 1728    ← MiniMind2-MoE
+# hidden=768:  768 * 8/3 = 2048   →  round_up_64 = 2048    ← MiniMind2
+# hidden=1024: 1024 * 8/3 = 2730  →  round_up_64 = 2752</code></pre>
+
+      <p>round 到 64 倍数是为了让 GEMM kernel 跑得快（Tensor Core 要求 M/N/K 维度是 8 或 16 的倍数）。</p>
+
+      <h4>⑧ 词表 vocab_size 是怎么定的？</h4>
+
+      <p>这个跟模型架构 <em>独立</em>，由分词器决定：</p>
+
+      <pre><code class="language-python"># scripts/train_tokenizer.py:25-30
+trainer = trainers.BpeTrainer(
+    vocab_size=6400,                          # ← 这就是 vocab_size 的来源
+    special_tokens=["&lt;|endoftext|&gt;", "&lt;|im_start|&gt;", "&lt;|im_end|&gt;"],
+    initial_alphabet=pre_tokenizers.ByteLevel.alphabet()
+)
+tokenizer.train_from_iterator(read_texts_from_jsonl(data_path), trainer=trainer)</code></pre>
+
+      <p>选 vocab_size 的两个考虑：</p>
+      <ul class="bullets">
+        <li><strong>Embedding/LM Head 参数比例</strong>：vocab × hidden × 2（不共享时）/ × 1（共享时）。MiniMind hidden=512、vocab=6400 时 embedding 占 3.28M ≈ 12%，刚好。若 vocab=100K 就要 25.6M ≈ 接近全模型大小。</li>
+          <li><strong>编码效率</strong>：vocab 越大同一段文本越短，训练 step 数减少。但小词表配大语料训练更"稳"（每个 token 见过更多次）。</li>
+      </ul>
+
+      <h4>⑨ 层数 vs hidden 的取舍：Chinchilla 法则</h4>
+
+      <p>DeepMind 的 Chinchilla 论文（2022）发现：<strong>同样的参数量，在最优数据量下，深一些但 hidden 小一些更好</strong>，但收益递减很快。</p>
+
+      <p>MiniMind 的三个变体体现了不同取舍：</p>
+
+      <table class="data-table">
+        <thead><tr><th>变体</th><th>hidden</th><th>layers</th><th>aspect ratio</th><th>总参数</th></tr></thead>
+        <tbody>
+          <tr><td>MiniMind2-Small</td><td>512</td><td>8</td><td>64 (hidden/layers)</td><td>26M</td></tr>
+          <tr><td>MiniMind2</td><td>768</td><td>16</td><td>48</td><td>104M</td></tr>
+          <tr><td>MiniMind2-MoE</td><td>640</td><td>8</td><td>80</td><td>145M</td></tr>
+        </tbody>
+      </table>
+
+      <p>经验法则（Kaplan / Chinchilla）：<code>layers ≈ hidden / 50</code> 附近最优。MiniMind 设计偏 wider，因为：</p>
+      <ul class="bullets">
+        <li>实测中小模型对 wider 更敏感（intermediate_size 也跟着大）</li>
+        <li>层数少推理快、训练快、调试快（这正是 MiniMind 的目标）</li>
+      </ul>
+
+      <h4>⑩ 序列长度 max_seq_len 怎么选？</h4>
+
+      <p>这个是 <strong>训练时的截断长度</strong>，不是模型架构的硬限制：</p>
+
+      <pre><code class="language-python"># trainer/train_pretrain.py:100
+parser.add_argument('--max_seq_len', default=512, type=int)
+
+# 训练时:
+# pretrain / SFT-mini / LoRA: 512    ← 大多数对话足够
+# reason / DPO:                1024   ← 推理链/偏好对话长
+# PPO/GRPO/SPO:                66     ← 仅 prompt 长度</code></pre>
+
+      <p><strong>RoPE 的 max_position_embeddings = 32768</strong>：是个"预算"上限，决定了 <code>freqs_cos/freqs_sin</code> 缓存表多长。
+        训练时实际只用前 max_seq_len 个位置。推理时可以临时调大（启用 YaRN scaling 可以做到 32K → 128K 外推）。</p>
+
+      <p><strong>显存关系</strong>：</p>
+      <ul class="bullets">
+        <li>Attention 显存 ∝ batch × L² × head_dim（关于 L 是平方关系！）</li>
+        <li>所以从 512 → 2048 显存会涨 16 倍，OOM 很容易</li>
+        <li>解法：用 Flash Attention（线性显存）+ 减 batch</li>
+      </ul>
+
+      <h4>⑪ LoRA rank：另一种 dim</h4>
+
+      <pre><code class="language-python"># model/model_lora.py:21
+def apply_lora(model, rank=8):
+    # 对每个方阵 nn.Linear:
+    # 原: W ∈ (d, d)            参数 = d²
+    # LoRA: A ∈ (r, d), B ∈ (d, r)   参数 = 2dr
+    # 压缩比 = 2dr / d² = 2r / d</code></pre>
+
+      <p>rank 越大：</p>
+      <ul class="bullets">
+        <li>能表达的 ΔW 越接近 full fine-tune（r=d 时 LoRA = 普通 fine-tune）</li>
+        <li>参数量线性增加</li>
+        <li>但是边际收益递减 —— 论文实测 rank 8-16 对大多数任务足够</li>
+      </ul>
+
+      <p>实际选择：</p>
+      <ul class="bullets">
+        <li><strong>rank=4</strong>: 极致省参（5K ~ 50K 参数），适合简单领域适配（"客服话术"）</li>
+        <li><strong>rank=8</strong>: minimind 默认，~80K 参数，通用</li>
+        <li><strong>rank=16-32</strong>: 复杂任务（医疗、法律）或多轮长对话</li>
+        <li><strong>rank=64+</strong>: 接近 full fine-tune，但 LoRA 的"局部插拔"优势就弱了</li>
+      </ul>
+
+      <h4>⑫ 实战：怎么为自己的需求改这些参数</h4>
+
+      <h5>场景 1：我有 12GB 显存，想训自己的小 GPT</h5>
+      <pre><code class="language-python">MiniMindConfig(
+    hidden_size=384,          # 比 512 小一点
+    num_attention_heads=6,    # 384 / 64 = 6
+    num_key_value_heads=2,
+    num_hidden_layers=8,
+    vocab_size=6400,
+)
+# 总参数 ≈ 14M, 显存友好</code></pre>
+
+      <h5>场景 2：我有 80GB H100，想训接近 1B 的</h5>
+      <pre><code class="language-python">MiniMindConfig(
+    hidden_size=1536,
+    num_attention_heads=12,   # 1536 / 128 = 12
+    num_key_value_heads=4,    # GQA, 复制比 3
+    num_hidden_layers=24,
+    vocab_size=32000,         # 重训分词器
+)
+# 总参数 ≈ 800M</code></pre>
+
+      <h5>场景 3：我想训一个 MoE，但显存有限</h5>
+      <pre><code class="language-python">MiniMindConfig(
+    hidden_size=512,           # 同 Small
+    num_hidden_layers=8,
+    use_moe=True,
+    n_routed_experts=4,        # 4 个专家
+    num_experts_per_tok=2,     # 每 token 选 2 个
+    n_shared_experts=1,
+)
+# 激活计算量 ≈ (2/4 + 1) × Dense ≈ 1.5 × Dense
+# 总参数量 ≈ 4 × Dense FFN + 1 × Dense FFN = 5× FFN, 其他不变</code></pre>
+
+      <h4>⑬ 改 dim 后必须改的地方（checklist）</h4>
+
+      <div class="callout warn">
+        <strong>⚠️ 改 hidden_size 后 checklist：</strong>
+        <ol class="bullets">
+          <li>确认 <code>hidden_size % num_attention_heads == 0</code>，否则报 assert</li>
+          <li>确认 <code>num_attention_heads % num_key_value_heads == 0</code></li>
+          <li>head_dim 最好是 64 或 128（Flash Attention 性能）</li>
+          <li>intermediate_size 会自动按 8/3 × hidden 算（除非显式指定）</li>
+          <li>所有训练命令里都要带 <code>--hidden_size N --num_hidden_layers M</code>，否则会默认回 512/8</li>
+          <li>checkpoint 文件名会带 hidden_size（<code>pretrain_384.pth</code>），下游 <code>--from_weight</code> 要匹配</li>
+          <li>如果你之前已经训过一次 hidden=512 想换 384，<strong>需要从头预训练</strong>，不能加载老 checkpoint</li>
+        </ol>
+      </div>
+
+      <div class="callout note">
+        <strong>📐 维度参数的统一公式表（背下来）：</strong>
+        <pre style="margin:8px 0;background:#0d1117"><code>head_dim          = hidden / num_attention_heads
+n_rep             = num_attention_heads / num_key_value_heads
+intermediate_size = round_to_64(hidden * 8/3)
+embedding params  = vocab × hidden        (共享时只算一次)
+attn params/layer = 2 × hidden × hidden     (Q, O 方阵)
+                  + 2 × hidden × kv_dim      (K, V)
+                  = 2 × hidden × (hidden + kv_dim)
+                  ≈ 2 × hidden²  (kv_dim 一般是 hidden/n_rep)
+ffn params/layer  = 3 × hidden × intermediate_size ≈ 8 × hidden²
+total params/layer ≈ 12 × hidden²
+total model       ≈ vocab × hidden + 12 × hidden² × num_layers</code></pre>
       </div>
     </section>
 
