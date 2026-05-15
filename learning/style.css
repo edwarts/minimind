@@ -2389,6 +2389,195 @@ kbd {
   max-width: 80%;
 }
 
+/* ===== §17.3 词表浏览器 ===== */
+.vocab-card { margin-top: 14px; }
+.vocab-card h4 { margin: 0 0 8px; font-size: 14px; color: var(--accent); }
+
+.vocab-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.vocab-controls input[type="text"] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.vocab-table-wrap {
+  background: var(--bg);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  max-height: 380px;
+  overflow-y: auto;
+}
+.vocab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.vocab-table th {
+  background: var(--bg-card);
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.vocab-table td {
+  padding: 5px 10px;
+  border-bottom: 1px dashed var(--border);
+  vertical-align: middle;
+}
+.vocab-row {
+  cursor: pointer;
+  transition: background .15s;
+}
+.vocab-row:hover { background: rgba(88, 166, 255, .06); }
+.vocab-row.selected {
+  background: linear-gradient(135deg, rgba(99, 102, 241, .15), transparent);
+  border-left: 3px solid var(--accent);
+}
+.vocab-row.special td {
+  background: rgba(245, 158, 11, .06);
+}
+.vocab-decoded {
+  font-family: ui-monospace, "JetBrains Mono", Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+}
+.vocab-raw {
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.vocab-bytes {
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.vocab-pick-btn {
+  background: var(--bg-card);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.vocab-pick-btn:hover {
+  background: var(--accent);
+  color: white;
+}
+
+/* Embedding 可视化 */
+.vocab-emb-header {
+  background: var(--bg);
+  padding: 10px 12px;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.vocab-emb-stats {
+  margin-top: 6px;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.vocab-emb-stats code { color: var(--accent); }
+
+.vocab-emb-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.vocab-emb-bar {
+  display: grid;
+  grid-template-columns: 28px 1fr 60px;
+  gap: 4px;
+  align-items: center;
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+}
+.vocab-emb-idx {
+  color: var(--text-dim);
+  text-align: right;
+}
+.vocab-emb-track {
+  background: var(--bg-card);
+  border-radius: 3px;
+  height: 12px;
+  position: relative;
+  overflow: hidden;
+}
+.vocab-emb-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  opacity: .7;
+  transition: width .3s;
+}
+.vocab-emb-val {
+  text-align: right;
+  color: var(--text);
+}
+
+/* 相似邻居 */
+.vocab-similar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vocab-sim-chip {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 80px;
+  font-size: 12px;
+  transition: transform .15s, border-color .15s;
+}
+.vocab-sim-chip:hover {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+.vocab-sim-tok {
+  font-family: ui-monospace, "JetBrains Mono", monospace;
+  font-weight: 700;
+  color: var(--text);
+  font-size: 14px;
+}
+.vocab-sim-cos {
+  color: var(--good);
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  margin-top: 2px;
+}
+.vocab-sim-id {
+  color: var(--text-dim);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+}
+
+@media (max-width: 900px) {
+  .vocab-emb-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

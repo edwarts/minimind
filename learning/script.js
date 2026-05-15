@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initTrainingLog();   // 真实训练日志模拟器
   initLab();           // 实时实验台（连 Flask 后端，离线降级）
   initE2E();           // 端到端 E2E 交互演示
+  initVocab();         // §17.3 词表浏览器
 });
 
 /* ---------- KaTeX 渲染 ---------- */
@@ -2488,6 +2489,192 @@ async function labTokenize() {
       </div>`;
   } catch (e) {
     out.innerHTML = '❌ ' + e.message;
+  }
+}
+
+
+/* =========================================================================
+ *  §17.3 词表浏览器
+ * ========================================================================= */
+
+const VOCAB = {
+  offset: 0,
+  limit: 100,
+  total: 6400,
+  search: '',
+  selectedId: null,
+};
+
+function initVocab() {
+  const searchBtn = document.getElementById('vocabSearchBtn');
+  if (!searchBtn) return;
+
+  searchBtn.addEventListener('click', () => {
+    VOCAB.search = document.getElementById('vocabSearch').value.trim();
+    VOCAB.offset = 0;
+    vocabLoad();
+  });
+  document.getElementById('vocabSearch').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); searchBtn.click(); }
+  });
+  document.getElementById('vocabPrev').addEventListener('click', () => {
+    VOCAB.offset = Math.max(0, VOCAB.offset - VOCAB.limit);
+    vocabLoad();
+  });
+  document.getElementById('vocabNext').addEventListener('click', () => {
+    if (VOCAB.offset + VOCAB.limit < VOCAB.total) {
+      VOCAB.offset += VOCAB.limit;
+      vocabLoad();
+    }
+  });
+}
+
+async function vocabLoad() {
+  const body = document.getElementById('vocabBody');
+  const status = document.getElementById('vocabStatus');
+  if (!body) return;
+
+  if (!LAB || LAB.backend !== 'online' || !LAB.apiBase) {
+    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--hl)">🟡 后端离线。启动 server.py 后再点 🔍 搜索。</em></td></tr>';
+    status.textContent = '';
+    return;
+  }
+
+  body.innerHTML = '<tr><td colspan="5"><em>⏳ 加载词表中...</em></td></tr>';
+  try {
+    const url = new URL(LAB.apiBase + '/api/vocab');
+    url.searchParams.set('offset', VOCAB.offset);
+    url.searchParams.set('limit', VOCAB.limit);
+    if (VOCAB.search) url.searchParams.set('search', VOCAB.search);
+    const r = await fetch(url);
+    const j = await r.json();
+    if (!j.ok) {
+      body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(j.error || '') + '</em></td></tr>';
+      return;
+    }
+    VOCAB.total = j.total;
+    if (j.items.length === 0) {
+      body.innerHTML = '<tr><td colspan="5"><em style="color:var(--text-dim)">没有匹配的 token</em></td></tr>';
+      status.textContent = '0 / ' + j.total;
+      return;
+    }
+    body.innerHTML = j.items.map(it => `
+      <tr class="vocab-row ${it.is_special ? 'special' : ''}" data-id="${it.id}">
+        <td><code>${it.id}</code></td>
+        <td class="vocab-decoded">${escapeHtml(it.decoded) || '<small style="color:var(--text-dim)">(空)</small>'}</td>
+        <td><code class="vocab-raw">${escapeHtml(it.raw)}</code></td>
+        <td><small class="vocab-bytes">${escapeHtml(it.bytes_hex)}</small></td>
+        <td><button class="vocab-pick-btn" data-id="${it.id}">查看 →</button></td>
+      </tr>
+    `).join('');
+    status.textContent = `显示 ${VOCAB.offset + 1} - ${VOCAB.offset + j.items.length} / 共 ${j.total}` +
+                          (VOCAB.search ? ` (搜索: "${VOCAB.search}")` : '');
+
+    body.querySelectorAll('.vocab-pick-btn').forEach(btn => {
+      btn.addEventListener('click', () => vocabSelect(parseInt(btn.getAttribute('data-id'))));
+    });
+    body.querySelectorAll('.vocab-row').forEach(row => {
+      row.addEventListener('click', () => vocabSelect(parseInt(row.getAttribute('data-id'))));
+    });
+  } catch (e) {
+    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em></td></tr>';
+  }
+}
+
+async function vocabSelect(tokenId) {
+  VOCAB.selectedId = tokenId;
+  // 高亮选中
+  document.querySelectorAll('.vocab-row.selected').forEach(r => r.classList.remove('selected'));
+  const row = document.querySelector('.vocab-row[data-id="' + tokenId + '"]');
+  if (row) row.classList.add('selected');
+
+  await Promise.all([
+    vocabLoadEmbedding(tokenId),
+    vocabLoadSimilar(tokenId),
+  ]);
+}
+
+async function vocabLoadEmbedding(tokenId) {
+  const el = document.getElementById('vocabEmbedView');
+  if (!el) return;
+  el.innerHTML = '<em style="color:var(--text-dim)">⏳ 取 embedding 向量...</em>';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/embedding/' + tokenId);
+    const j = await r.json();
+    if (!j.ok) {
+      el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(j.error || '') + '</em>' +
+        (j.error && j.error.includes('未加载') ? '<br><small>去 <a href="#lab">§14.5.3 加载模型</a></small>' : '');
+      return;
+    }
+    const s = j.stats;
+    const maxAbs = Math.max(Math.abs(s.min), Math.abs(s.max));
+    const barsHtml = j.vector_preview.map((v, i) => {
+      const pct = (Math.abs(v) / Math.max(maxAbs, 0.001)) * 100;
+      const color = v >= 0 ? 'var(--grad-1)' : 'var(--grad-2)';
+      return `<div class="vocab-emb-bar" title="dim ${i}: ${v.toFixed(4)}">
+        <span class="vocab-emb-idx">${i}</span>
+        <div class="vocab-emb-track">
+          <div class="vocab-emb-fill" style="width:${pct}%;background:${color};"></div>
+        </div>
+        <span class="vocab-emb-val">${v >= 0 ? '+' : ''}${v.toFixed(3)}</span>
+      </div>`;
+    }).join('');
+    el.innerHTML = `
+      <div class="vocab-emb-header">
+        <div><strong>token:</strong> <code class="vocab-decoded">${escapeHtml(j.decoded)}</code>
+             &nbsp; <strong>id:</strong> <code>${j.id}</code>
+             &nbsp; <strong>raw:</strong> <code>${escapeHtml(j.raw)}</code></div>
+        <div class="vocab-emb-stats">
+          <span>L2 norm: <code>${s.norm.toFixed(3)}</code></span>
+          <span>mean: <code>${s.mean.toFixed(4)}</code></span>
+          <span>std: <code>${s.std.toFixed(4)}</code></span>
+          <span>range: <code>[${s.min.toFixed(3)}, ${s.max.toFixed(3)}]</code></span>
+        </div>
+      </div>
+      <div class="vocab-emb-grid">${barsHtml}</div>
+      <p style="font-size:12px;color:var(--text-dim);margin-top:6px">
+        ↑ 显示前 ${j.vector_preview.length} / ${j.hidden_size} 维。
+        蓝色 = 正数, 粉色 = 负数。L2 norm 大的 token 通常更"重要" (常出现 / 特殊 token)。
+      </p>
+    `;
+  } catch (e) {
+    el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
+  }
+}
+
+async function vocabLoadSimilar(tokenId) {
+  const el = document.getElementById('vocabSimilarView');
+  if (!el) return;
+  el.innerHTML = '<em style="color:var(--text-dim)">⏳ 计算最近邻...</em>';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/embedding/' + tokenId + '/similar?k=12');
+    const j = await r.json();
+    if (!j.ok) {
+      el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(j.error || '') + '</em>';
+      return;
+    }
+    el.innerHTML = `
+      <div class="vocab-similar-chips">
+        ${j.neighbors.map(n => {
+          const intensity = Math.max(0, n.cosine);  // [-1, 1] → [0, 1]
+          const bg = `rgba(20, 184, 166, ${0.1 + intensity * 0.5})`;
+          return `<button class="vocab-sim-chip" data-id="${n.id}" style="background:${bg}">
+            <span class="vocab-sim-tok">${escapeHtml(n.decoded) || '(空)'}</span>
+            <span class="vocab-sim-cos">cos=${n.cosine.toFixed(3)}</span>
+            <span class="vocab-sim-id">id=${n.id}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      <p style="font-size:12px;color:var(--text-dim);margin-top:6px">
+        点击任意邻居切换到那个 token (会同时刷新 §17.3.2 和 §17.3.3)。
+        cosine ∈ [-1, 1], 1 = 同向, 0 = 正交, -1 = 反向。
+      </p>
+    `;
+    el.querySelectorAll('.vocab-sim-chip').forEach(btn => {
+      btn.addEventListener('click', () => vocabSelect(parseInt(btn.getAttribute('data-id'))));
+    });
+  } catch (e) {
+    el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
   }
 }
 

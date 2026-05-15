@@ -390,6 +390,164 @@ def tokenize():
 
 
 # =============================================================================
+#  Vocab browser / Embedding inspector
+# =============================================================================
+def _ensure_tokenizer():
+    """Lazily load the tokenizer if it isn't already loaded."""
+    if APP_STATE["tokenizer"] is None:
+        from transformers import AutoTokenizer
+        APP_STATE["tokenizer"] = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+    return APP_STATE["tokenizer"]
+
+
+@app.route("/api/vocab")
+def vocab():
+    """List vocabulary tokens with pagination + optional search.
+
+    Query params:
+      offset  int   start index (default 0)
+      limit   int   how many items to return (default 100, max 500)
+      search  str   substring filter on the decoded token text (case-insensitive)
+    """
+    try:
+        tok = _ensure_tokenizer()
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+    offset = max(0, int(request.args.get("offset", 0)))
+    limit = max(1, min(500, int(request.args.get("limit", 100))))
+    search = request.args.get("search", "").strip().lower()
+
+    vocab_size = tok.vocab_size
+    # token id → string mapping. Tokenizer.convert_ids_to_tokens returns the
+    # "raw" form (with byte-level prefix for unprintable chars). We also
+    # provide the human-friendly decoded form.
+    all_ids = list(range(vocab_size))
+    if search:
+        # Linear scan but vocab is only 6400, so it's fine
+        matched = []
+        for i in all_ids:
+            decoded = tok.decode([i], skip_special_tokens=False)
+            if search in decoded.lower():
+                matched.append(i)
+        total = len(matched)
+        sliced = matched[offset:offset + limit]
+    else:
+        total = vocab_size
+        sliced = all_ids[offset:offset + limit]
+
+    items = []
+    for i in sliced:
+        raw = tok.convert_ids_to_tokens(i)
+        decoded = tok.decode([i], skip_special_tokens=False)
+        # bytes form (helpful for special / non-printable tokens)
+        try:
+            byte_view = decoded.encode("utf-8").hex(" ")
+        except Exception:
+            byte_view = ""
+        items.append({
+            "id": i,
+            "raw": raw,
+            "decoded": decoded,
+            "bytes_hex": byte_view,
+            "is_special": i in (tok.all_special_ids or []),
+        })
+    return jsonify({
+        "ok": True,
+        "items": items,
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "vocab_size": vocab_size,
+    })
+
+
+@app.route("/api/embedding/<int:token_id>")
+def embedding(token_id: int):
+    """Return the embedding vector for a single token id (requires loaded model).
+
+    Returns:
+      {ok, id, decoded, vector_preview, stats}
+      vector_preview: first 32 dims of the embedding (full 512-d would be wasteful in JSON)
+      stats: {norm, mean, std, min, max}
+    """
+    if APP_STATE["model"] is None:
+        return jsonify({
+            "ok": False,
+            "error": "未加载模型, 先调用 /api/load 选一个权重",
+        }), 400
+    try:
+        tok = _ensure_tokenizer()
+        model = APP_STATE["model"]
+        embed_layer = model.model.embed_tokens
+        if token_id < 0 or token_id >= embed_layer.num_embeddings:
+            return jsonify({"ok": False, "error": f"token_id out of range: {token_id}"}), 400
+
+        with torch.no_grad():
+            vec = embed_layer.weight[token_id].detach().float().cpu()
+        vec_np = vec.numpy()
+        preview_dims = min(32, vec_np.shape[0])
+        return jsonify({
+            "ok": True,
+            "id": token_id,
+            "decoded": tok.decode([token_id], skip_special_tokens=False),
+            "raw": tok.convert_ids_to_tokens(token_id),
+            "hidden_size": int(vec_np.shape[0]),
+            "vector_preview": [float(x) for x in vec_np[:preview_dims].tolist()],
+            "stats": {
+                "norm": float((vec_np ** 2).sum() ** 0.5),
+                "mean": float(vec_np.mean()),
+                "std":  float(vec_np.std()),
+                "min":  float(vec_np.min()),
+                "max":  float(vec_np.max()),
+            },
+        })
+    except Exception as e:
+        import traceback
+        return jsonify({"ok": False, "error": str(e), "trace": traceback.format_exc()}), 500
+
+
+@app.route("/api/embedding/<int:token_id>/similar")
+def embedding_similar(token_id: int):
+    """Return the top-k tokens most similar (cosine) to the given token id.
+
+    Query params:
+      k   int   how many to return (default 10, max 50)
+    """
+    if APP_STATE["model"] is None:
+        return jsonify({"ok": False, "error": "未加载模型"}), 400
+    try:
+        k = max(1, min(50, int(request.args.get("k", 10))))
+        tok = _ensure_tokenizer()
+        model = APP_STATE["model"]
+        embed_layer = model.model.embed_tokens
+        if token_id < 0 or token_id >= embed_layer.num_embeddings:
+            return jsonify({"ok": False, "error": "token_id out of range"}), 400
+
+        with torch.no_grad():
+            W = embed_layer.weight.detach().float()              # (vocab, hidden)
+            target = W[token_id].unsqueeze(0)                    # (1, hidden)
+            # cosine sim = (W @ target.T) / (||W|| * ||target||)
+            W_norm = W / (W.norm(dim=1, keepdim=True) + 1e-9)
+            t_norm = target / (target.norm() + 1e-9)
+            sims = (W_norm @ t_norm.T).squeeze(-1)               # (vocab,)
+            # Exclude the token itself by setting its sim to -inf
+            sims[token_id] = -float("inf")
+            topk = torch.topk(sims, k=k)
+
+        out = []
+        for sim, idx in zip(topk.values.tolist(), topk.indices.tolist()):
+            out.append({
+                "id": int(idx),
+                "decoded": tok.decode([idx], skip_special_tokens=False),
+                "cosine": float(sim),
+            })
+        return jsonify({"ok": True, "anchor_id": token_id, "neighbors": out})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# =============================================================================
 #  Training
 # =============================================================================
 TRAIN_SCRIPTS = {

@@ -95,7 +95,13 @@
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#params">⚙️ 15.5 训练参数全表</a></li>
-      <li><a href="#e2e">🎬 17. 端到端 E2E 演示</a></li>
+      <li><a href="#e2e">🎬 17. 端到端 E2E 演示</a>
+        <ul>
+          <li><a href="#e2e-train">17.1 训练演示</a></li>
+          <li><a href="#e2e-infer">17.2 推理演示</a></li>
+          <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
+        </ul>
+      </li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
     </ul>
   </aside>
@@ -4048,6 +4054,69 @@ python train_pretrain.py --from_resume 1</code></pre>
         <strong>🎯 这个演示的教学价值：</strong>
         把 §3 ~ §6 学到的所有理论概念 (token / embedding / attention / logits / softmax / sampling) 串成一条<strong>可视的数据流</strong>。
         反复跑几个不同的输入，你会自然地建立"小模型在内部如何思考"的直觉。
+      </div>
+
+      <!-- ============= 🔍 词表浏览器 ============= -->
+      <h3 id="e2e-vocab">17.3 🔍 词表浏览器 —— 看真实的 6400 个 token 和它们的 embedding 向量</h3>
+      <p>这是 minimind 整本词典的"目录页"：你可以浏览、搜索、点击任意 token 看它的 512 维 embedding 向量，
+        甚至找到与它在向量空间最相近的邻居（cosine similarity）。</p>
+
+      <div class="callout warn">
+        <strong>⚠️ 需要后端 + 已加载模型</strong>:
+        <ul class="bullets">
+          <li>词表本身（§17.3.1）只需要 server.py 在线</li>
+          <li>Embedding 向量（§17.3.2、17.3.3）需要在 <a href="#lab">§14.5.3</a> 先加载一个 <code>.pth</code> 权重</li>
+        </ul>
+      </div>
+
+      <div class="e2e-card vocab-card">
+        <h4>17.3.1 词表浏览 / 搜索</h4>
+        <div class="vocab-controls">
+          <label>搜索:
+            <input type="text" id="vocabSearch" placeholder="输入中英文字符 (留空=全部)" style="width:260px">
+          </label>
+          <button id="vocabSearchBtn" class="primary-btn">🔍 搜索</button>
+          <button id="vocabPrev">‹ 上一页</button>
+          <button id="vocabNext">下一页 ›</button>
+          <span id="vocabStatus" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+        <div class="vocab-table-wrap">
+          <table class="vocab-table" id="vocabTable">
+            <thead>
+              <tr><th style="width:60px">id</th><th>decoded (utf-8)</th><th>raw (BPE form)</th><th>bytes (hex)</th><th></th></tr>
+            </thead>
+            <tbody id="vocabBody">
+              <tr><td colspan="5"><em style="color:var(--text-dim)">🟡 后端离线时无法访问真实词表。启动 <code>learning/server.py</code> 后点 🔍 搜索。</em></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="e2e-card vocab-card">
+        <h4>17.3.2 Embedding 向量详解</h4>
+        <p style="font-size:13px;color:var(--text-dim)">点上面表格里任意一行 → 这里显示它的 embedding 详细信息</p>
+        <div id="vocabEmbedView">
+          <em style="color:var(--text-dim);font-size:13px">点击上面任意一行 token 查看 embedding 向量...</em>
+        </div>
+      </div>
+
+      <div class="e2e-card vocab-card">
+        <h4>17.3.3 最相近的邻居 (cosine similarity)</h4>
+        <p style="font-size:13px;color:var(--text-dim)">在 512 维向量空间中, 与所选 token 余弦相似度最高的 10 个 token (排除自己)。
+          训练良好的模型里, 这些邻居应该<strong>语义相关</strong>。</p>
+        <div id="vocabSimilarView">
+          <em style="color:var(--text-dim);font-size:13px">先在 §17.3.1 选一个 token...</em>
+        </div>
+      </div>
+
+      <div class="callout note">
+        <strong>💡 几个有意思的实验:</strong>
+        <ul class="bullets">
+          <li>搜 "北" → 看 "北" / "北京" / "北方" / "北部" 是否真的在向量空间相近</li>
+          <li>搜 "1" / "2" / "3" → 数字 token 的相邻通常都是其他数字</li>
+          <li>点 id=0 / 1 / 2 → 三个特殊 token (<code>&lt;|endoftext|&gt;</code> / <code>&lt;|im_start|&gt;</code> / <code>&lt;|im_end|&gt;</code>) 看它们 norm 是不是比常用词大</li>
+          <li>对比 pretrain_512 vs full_sft_512 加载的 embedding —— SFT 后某些"对话 token" (<code>im_end</code> 等) 会被强化</li>
+        </ul>
       </div>
     </section>
 
