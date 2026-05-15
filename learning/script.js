@@ -2527,6 +2527,47 @@ function initVocab() {
       vocabLoad();
     }
   });
+
+  // 当 §17.3 进入视口时, 如果还没加载过, 自动 fetch 第一页
+  const sentinel = document.getElementById('e2e-vocab') ||
+                   document.querySelector('[id="e2e-vocab"]') ||
+                   searchBtn.closest('section');
+  if (sentinel && 'IntersectionObserver' in window) {
+    let triggered = false;
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach(en => {
+        if (en.isIntersecting && !triggered) {
+          triggered = true;
+          io.disconnect();
+          // 给 labProbe 一点时间完成 (页面加载并发)
+          setTimeout(() => vocabLoad(), 600);
+        }
+      });
+    }, { threshold: 0.1 });
+    io.observe(sentinel);
+  }
+}
+
+async function vocabEnsureBackend() {
+  // 如果当前认为离线, 主动 ping 一下 /api/health 兜底
+  if (LAB && LAB.backend === 'online' && LAB.apiBase) return true;
+  const candidates = [location.origin, 'http://localhost:8765', 'http://127.0.0.1:8765'];
+  for (const base of candidates) {
+    try {
+      const r = await fetch(base + '/api/health', { signal: AbortSignal.timeout(1500) });
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok) {
+          LAB.backend = 'online';
+          LAB.apiBase = base;
+          labSetBadge && labSetBadge('online');
+          if (typeof e2eUpdateBackendBadge === 'function') e2eUpdateBackendBadge();
+          return true;
+        }
+      }
+    } catch (e) { /* keep trying */ }
+  }
+  return false;
 }
 
 async function vocabLoad() {
@@ -2534,9 +2575,11 @@ async function vocabLoad() {
   const status = document.getElementById('vocabStatus');
   if (!body) return;
 
-  if (!LAB || LAB.backend !== 'online' || !LAB.apiBase) {
-    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--hl)">🟡 后端离线。启动 server.py 后再点 🔍 搜索。</em></td></tr>';
-    status.textContent = '';
+  // 先确认后端在线 (重试一次防止 LAB 状态过时)
+  const online = await vocabEnsureBackend();
+  if (!online) {
+    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--hl)">🟡 后端离线。在 PowerShell 跑 <code>cd learning &amp;&amp; .\\start.ps1</code>, 然后刷新页面。</em></td></tr>';
+    if (status) status.textContent = '';
     return;
   }
 
@@ -2547,9 +2590,20 @@ async function vocabLoad() {
     url.searchParams.set('limit', VOCAB.limit);
     if (VOCAB.search) url.searchParams.set('search', VOCAB.search);
     const r = await fetch(url);
-    const j = await r.json();
+    let j = null;
+    let rawText = '';
+    try {
+      j = await r.clone().json();
+    } catch (e) {
+      rawText = await r.text();
+    }
+    if (!r.ok || !j) {
+      body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ HTTP ' + r.status + '</em><br><pre style="font-size:11px;color:var(--text-dim);max-height:200px;overflow:auto">' + escapeHtml((j && (j.trace || j.error)) || rawText || '(无响应内容)') + '</pre></td></tr>';
+      return;
+    }
     if (!j.ok) {
-      body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(j.error || '') + '</em></td></tr>';
+      body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(j.error || '') + '</em>' +
+        (j.trace ? '<br><pre style="font-size:11px;color:var(--text-dim);max-height:200px;overflow:auto">' + escapeHtml(j.trace) + '</pre>' : '') + '</td></tr>';
       return;
     }
     VOCAB.total = j.total;
@@ -2577,7 +2631,8 @@ async function vocabLoad() {
       row.addEventListener('click', () => vocabSelect(parseInt(row.getAttribute('data-id'))));
     });
   } catch (e) {
-    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em></td></tr>';
+    body.innerHTML = '<tr><td colspan="5"><em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em><br><small style="color:var(--text-dim)">详情请打开浏览器控制台 (F12)</small></td></tr>';
+    console.error('[vocab] fetch failed:', e);
   }
 }
 

@@ -400,6 +400,24 @@ def _ensure_tokenizer():
     return APP_STATE["tokenizer"]
 
 
+def _safe_decode(tok, ids):
+    """Decode without crashing on byte-level tokens that aren't valid utf-8."""
+    try:
+        return tok.decode(ids, skip_special_tokens=False)
+    except Exception:
+        try:
+            return tok.decode(ids, skip_special_tokens=False, errors="replace")
+        except Exception:
+            return ""
+
+def _safe_convert(tok, i):
+    try:
+        out = tok.convert_ids_to_tokens(i)
+        return out if out is not None else ""
+    except Exception:
+        return ""
+
+
 @app.route("/api/vocab")
 def vocab():
     """List vocabulary tokens with pagination + optional search.
@@ -412,54 +430,73 @@ def vocab():
     try:
         tok = _ensure_tokenizer()
     except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
+        import traceback
+        print(f"[/api/vocab] tokenizer load failed: {e}", file=sys.stderr)
+        return jsonify({"ok": False, "error": f"tokenizer 加载失败: {e}",
+                        "trace": traceback.format_exc()}), 500
 
-    offset = max(0, int(request.args.get("offset", 0)))
-    limit = max(1, min(500, int(request.args.get("limit", 100))))
-    search = request.args.get("search", "").strip().lower()
+    try:
+        offset = max(0, int(request.args.get("offset", 0)))
+        limit = max(1, min(500, int(request.args.get("limit", 100))))
+        search = request.args.get("search", "").strip().lower()
 
-    vocab_size = tok.vocab_size
-    # token id → string mapping. Tokenizer.convert_ids_to_tokens returns the
-    # "raw" form (with byte-level prefix for unprintable chars). We also
-    # provide the human-friendly decoded form.
-    all_ids = list(range(vocab_size))
-    if search:
-        # Linear scan but vocab is only 6400, so it's fine
-        matched = []
-        for i in all_ids:
-            decoded = tok.decode([i], skip_special_tokens=False)
-            if search in decoded.lower():
-                matched.append(i)
-        total = len(matched)
-        sliced = matched[offset:offset + limit]
-    else:
-        total = vocab_size
-        sliced = all_ids[offset:offset + limit]
-
-    items = []
-    for i in sliced:
-        raw = tok.convert_ids_to_tokens(i)
-        decoded = tok.decode([i], skip_special_tokens=False)
-        # bytes form (helpful for special / non-printable tokens)
+        # 真实词表大小: len(get_vocab()) 比 vocab_size 更准 (后者不算 added tokens)
         try:
-            byte_view = decoded.encode("utf-8").hex(" ")
+            full_vocab = tok.get_vocab()
+            vocab_size = len(full_vocab)
         except Exception:
-            byte_view = ""
-        items.append({
-            "id": i,
-            "raw": raw,
-            "decoded": decoded,
-            "bytes_hex": byte_view,
-            "is_special": i in (tok.all_special_ids or []),
+            vocab_size = int(getattr(tok, "vocab_size", 6400))
+
+        all_ids = list(range(vocab_size))
+        special_ids = set(getattr(tok, "all_special_ids", []) or [])
+
+        if search:
+            matched = []
+            for i in all_ids:
+                decoded = _safe_decode(tok, [i])
+                if search in decoded.lower():
+                    matched.append(i)
+            total = len(matched)
+            sliced = matched[offset:offset + limit]
+        else:
+            total = vocab_size
+            sliced = all_ids[offset:offset + limit]
+
+        items = []
+        for i in sliced:
+            try:
+                raw = _safe_convert(tok, i)
+                decoded = _safe_decode(tok, [i])
+                try:
+                    byte_view = decoded.encode("utf-8").hex(" ")
+                except Exception:
+                    byte_view = ""
+                items.append({
+                    "id": i,
+                    "raw": raw,
+                    "decoded": decoded,
+                    "bytes_hex": byte_view,
+                    "is_special": i in special_ids,
+                })
+            except Exception as e:
+                items.append({
+                    "id": i, "raw": "<error>", "decoded": "",
+                    "bytes_hex": "", "is_special": False,
+                    "error": str(e),
+                })
+        return jsonify({
+            "ok": True,
+            "items": items,
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "vocab_size": vocab_size,
         })
-    return jsonify({
-        "ok": True,
-        "items": items,
-        "offset": offset,
-        "limit": limit,
-        "total": total,
-        "vocab_size": vocab_size,
-    })
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[/api/vocab] {e}\n{tb}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e), "trace": tb}), 500
 
 
 @app.route("/api/embedding/<int:token_id>")
@@ -490,8 +527,8 @@ def embedding(token_id: int):
         return jsonify({
             "ok": True,
             "id": token_id,
-            "decoded": tok.decode([token_id], skip_special_tokens=False),
-            "raw": tok.convert_ids_to_tokens(token_id),
+            "decoded": _safe_decode(tok, [token_id]),
+            "raw": _safe_convert(tok, token_id),
             "hidden_size": int(vec_np.shape[0]),
             "vector_preview": [float(x) for x in vec_np[:preview_dims].tolist()],
             "stats": {
