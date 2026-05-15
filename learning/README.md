@@ -179,6 +179,7 @@ learning/
 ├─ vocab_packs/                  📦 预置词表包
 │   ├─ finance.txt              📈 金融领域 (~180 token)
 │   └─ physics.txt              ⚛️ 物理学领域 (~220 token)
+├─ scale_config.py               🚀 规模化配置生成器（§17.4 配套, 算 4B/9B 配置）
 │
 ├─ setup_env.ps1                 🛠️ 一次性建立 venv (PowerShell)
 ├─ setup_env.bat                 🛠️ 一次性建立 venv (双击启动)
