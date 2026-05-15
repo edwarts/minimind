@@ -2578,6 +2578,30 @@ kbd {
   .vocab-emb-grid { grid-template-columns: repeat(2, 1fr); }
 }
 
+/* §17.3.4 词表扩展预览 */
+.vocab-extend-form {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
+.vocab-ext-tok {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  margin: 2px;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  vertical-align: middle;
+}
+.vocab-ext-tok small {
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

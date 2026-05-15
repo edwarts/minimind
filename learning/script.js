@@ -2528,6 +2528,15 @@ function initVocab() {
     }
   });
 
+  // §17.3.4 词表扩展预览
+  const extendBtn = document.getElementById('vocabExtendCheckBtn');
+  if (extendBtn) {
+    extendBtn.addEventListener('click', vocabExtendCheck);
+    document.getElementById('vocabExtendInput').addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); extendBtn.click(); }
+    });
+  }
+
   // 当 §17.3 进入视口时, 如果还没加载过, 自动 fetch 第一页
   const sentinel = document.getElementById('e2e-vocab') ||
                    document.querySelector('[id="e2e-vocab"]') ||
@@ -2694,6 +2703,76 @@ async function vocabLoadEmbedding(tokenId) {
     `;
   } catch (e) {
     el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
+  }
+}
+
+async function vocabExtendCheck() {
+  const input = document.getElementById('vocabExtendInput');
+  const result = document.getElementById('vocabExtendResult');
+  if (!input || !result) return;
+  const raw = input.value.trim();
+  if (!raw) {
+    result.innerHTML = '<em style="color:var(--text-dim)">输入一些候选词 (逗号分隔)...</em>';
+    return;
+  }
+
+  const online = await vocabEnsureBackend();
+  if (!online) {
+    result.innerHTML = '<em style="color:var(--hl)">🟡 需要后端在线才能调真实 tokenizer</em>';
+    return;
+  }
+
+  const candidates = raw.split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+  result.innerHTML = '<em>⏳ 调真实 tokenizer 分词...</em>';
+
+  try {
+    const rows = [];
+    for (const cand of candidates) {
+      const r = await fetch(LAB.apiBase + '/api/tokenize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cand })
+      });
+      const j = await r.json();
+      if (j.ok) {
+        rows.push({ cand, tokens: j.tokens, ids: j.ids, count: j.count });
+      }
+    }
+
+    const tableRows = rows.map(r => {
+      const splits = r.tokens.map((t, i) =>
+        `<span class="vocab-ext-tok">${escapeHtml(t)}<small>id=${r.ids[i]}</small></span>`
+      ).join(' + ');
+      const verdict = r.count === 1
+        ? '<span style="color:var(--good);font-size:12px">✅ 已是单 token, 不用加</span>'
+        : (r.count <= 2
+          ? '<span style="color:var(--text-dim);font-size:12px">⚖️ 切成 ' + r.count + ' 个, 看你需求</span>'
+          : '<span style="color:var(--hl);font-size:12px">⚠️ 切成 ' + r.count + ' 个, 适合加新 token</span>');
+      return `<tr>
+        <td><code class="vocab-decoded">${escapeHtml(r.cand)}</code></td>
+        <td>${splits}</td>
+        <td style="text-align:center"><strong>${r.count}</strong></td>
+        <td>${verdict}</td>
+      </tr>`;
+    }).join('');
+
+    result.innerHTML = `
+      <table class="vocab-table">
+        <thead><tr><th>候选词</th><th>现 BPE 切分</th><th>token 数</th><th>建议</th></tr></thead>
+        <tbody>${tableRows}</tbody>
+      </table>
+      <div style="margin-top:10px;font-size:12px;color:var(--text-dim)">
+        <strong>判读指南:</strong>
+        切成 1 个 token = vocab 已有, 不需要加;
+        切 2 个 = 一般也别加 (BPE 已经做了合并);
+        切 3+ 个 = 值得作为新 token 加入, 能显著提高这个词的训练/推理效率。
+        <br><br>
+        💡 决定要加哪些之后, 用脚本一键完成:
+        <code style="background:var(--code-bg);padding:2px 6px;border-radius:3px">python learning/extend_vocab.py --tokens "${escapeHtml(raw)}"</code>
+      </div>
+    `;
+  } catch (e) {
+    result.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
   }
 }
 

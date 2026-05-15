@@ -100,6 +100,7 @@
           <li><a href="#e2e-train">17.1 训练演示</a></li>
           <li><a href="#e2e-infer">17.2 推理演示</a></li>
           <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
+          <li><a href="#vocab-extend">🔧 17.3.4 词表扩展</a></li>
         </ul>
       </li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
@@ -4116,6 +4117,159 @@ python train_pretrain.py --from_resume 1</code></pre>
           <li>搜 "1" / "2" / "3" → 数字 token 的相邻通常都是其他数字</li>
           <li>点 id=0 / 1 / 2 → 三个特殊 token (<code>&lt;|endoftext|&gt;</code> / <code>&lt;|im_start|&gt;</code> / <code>&lt;|im_end|&gt;</code>) 看它们 norm 是不是比常用词大</li>
           <li>对比 pretrain_512 vs full_sft_512 加载的 embedding —— SFT 后某些"对话 token" (<code>im_end</code> 等) 会被强化</li>
+        </ul>
+      </div>
+
+      <!-- ============= 🔬 17.3.4 词表扩展 ============= -->
+      <h3 id="vocab-extend">17.3.4 🔧 为什么 vocab 这么小？能扩展吗？</h3>
+
+      <p>你可能注意到 minimind 的词表只有 6400, 比 Qwen (152K) / GPT-4 (~100K) 小 20-25 倍。这不是偷懒, 是<strong>故意的设计权衡</strong>。</p>
+
+      <h4>为什么选 6400？</h4>
+      <p>核心原因: <strong>避免在小模型上"头重脚轻"</strong>。Embedding + LM Head 的参数占比 = <code>vocab × hidden ÷ 总参数</code>:</p>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>vocab</th><th>26M 总参</th><th>Embed 占比</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr><td><strong>MiniMind 现状</strong></td><td>6,400</td><td>26.88M</td><td><strong>3.28M / 12%</strong></td><td>✅ 主体在 Transformer, 小模型友好</td></tr>
+          <tr><td>用 Qwen 词表</td><td>152K</td><td>26.88M + 78M = 105M</td><td>78M / 74%</td><td>❌ 头重脚轻, 模型主体被压缩</td></tr>
+          <tr><td>用 GPT-2 词表</td><td>50K</td><td>26.88M + 25M = 52M</td><td>25M / 48%</td><td>⚠️ 仍偏头重</td></tr>
+        </tbody>
+      </table>
+
+      <p>对 7B+ 大模型, vocab=100K 占比只有 <code>100K × 4096 ÷ 7B = 5.8%</code>, 没压力。但 26M 小模型必须用小词表。</p>
+
+      <h4>代价: 中文压缩比偏低</h4>
+
+      <p>小词表下中文几乎是一字一 token。试试:</p>
+
+      <table class="data-table">
+        <thead><tr><th>文本</th><th>MiniMind (vocab=6400)</th><th>Qwen (vocab=152K)</th></tr></thead>
+        <tbody>
+          <tr><td>"中国的首都是北京"</td><td>~8 tokens (一字一个)</td><td>3 tokens ("中国", "首都", "北京")</td></tr>
+          <tr><td>"机器学习算法"</td><td>~6 tokens</td><td>2 tokens ("机器学习", "算法")</td></tr>
+        </tbody>
+      </table>
+
+      <p>对训练效率有影响 (同样长度的文本要更多 step), 但训练数据足够时不是大问题。</p>
+
+      <h4>三种扩展方式</h4>
+
+      <table class="data-table">
+        <thead><tr><th>方式</th><th>原 checkpoint 兼容</th><th>难度</th><th>典型场景</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>① <strong>add_tokens 追加</strong></td>
+            <td>⚠️ 需要 resize</td>
+            <td>简单</td>
+            <td>加几十~几百个特殊/领域 token</td>
+          </tr>
+          <tr>
+            <td>② 重训 BPE</td>
+            <td>❌ 完全不兼容</td>
+            <td>中</td>
+            <td>换语种 / 大改 vocab size</td>
+          </tr>
+          <tr>
+            <td>③ 学习子词合并表</td>
+            <td>⚠️ 部分兼容</td>
+            <td>难</td>
+            <td>研究性, 一般不用</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p>下面只讲<strong>方式 ①</strong>，因为它最实用 — 比如你想加 <code>&lt;tool_call&gt;</code> 这种新特殊标记，或者注入"区块链 / 量子计算 / GPT-4"等常用词作为单 token。</p>
+
+      <h4>方式 ① 的步骤 (3 步)</h4>
+
+      <ol class="bullets">
+        <li><code>tokenizer.add_tokens([...])</code> — 把新词追加到现有 vocab 后面</li>
+        <li><code>model.resize_token_embeddings(new_size)</code> — 给 embedding / LM head 加新行</li>
+        <li>智能初始化新 embedding (用现有相关 token 的 mean), 然后<strong>必须再训练几轮</strong>否则新 token 行为不可预测</li>
+      </ol>
+
+      <div class="callout warn">
+        <strong>⚠️ 三件危险事项：</strong>
+        <ul class="bullets">
+          <li>resize 后 .pth 形状改变, <strong>不能再被未扩展前的代码加载</strong> (会形状不匹配)</li>
+          <li>新 token 的 embedding 是初始化值, 不再训练时模型很可能直接吐出"乱码"</li>
+          <li>minimind 是 weight-tied (embed == lm_head), <code>resize_token_embeddings</code> 会自动处理两个矩阵但要校验</li>
+        </ul>
+      </div>
+
+      <h4>UI 预览: 看你想加的词在现 BPE 下被怎么切</h4>
+      <p>这是判断"该不该加"的依据。如果你想加的词已经被合理切成几个 token, 通常不需要新加。
+        如果它被切得很碎 (一字一切), 或者你需要它作为单个语义单元, 那才值得加。</p>
+
+      <div class="e2e-card vocab-card">
+        <div class="vocab-extend-form">
+          <label style="flex:1">
+            <strong>试试: 在现有 vocab 上分词</strong>
+            <input type="text" id="vocabExtendInput" placeholder="例如: 量子计算,区块链,GPT-4,&lt;tool_call&gt;" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <button id="vocabExtendCheckBtn" class="primary-btn" style="margin-top:18px">🔍 预览切分</button>
+        </div>
+        <div id="vocabExtendResult" style="margin-top:12px"></div>
+      </div>
+
+      <h4>实战: <code>learning/extend_vocab.py</code></h4>
+
+      <p>我写了一个工具脚本一键完成"加 token + resize 模型 + 智能初始化"全套流程:</p>
+
+      <pre><code class="language-bash"># 1. 命令行直接加几个
+. .\learning\activate.ps1
+cd learning
+python extend_vocab.py --tokens "&lt;tool_call&gt;,&lt;tool_end&gt;,量子计算,区块链,GPT-4"
+
+# 2. 或者从文件加 (一行一个)
+python extend_vocab.py --tokens-file my_new_tokens.txt
+
+# 3. 自定义后缀 (默认 v2)
+python extend_vocab.py --tokens "..." --suffix custom
+
+# 4. 只更新 tokenizer 不动模型 (dry-run, 调试用)
+python extend_vocab.py --tokens "..." --tokenizer-only
+
+# 输出:
+#   ../model_v2/                   ← 扩展后的 tokenizer
+#   ../out/full_sft_512_v2.pth     ← resize 后的权重</code></pre>
+
+      <p>脚本会:</p>
+      <ol class="bullets">
+        <li>加载现有 <code>./model</code> tokenizer 和 <code>./out/full_sft_512.pth</code></li>
+        <li>显示每个新 token 在现 BPE 下被怎么切 (供决策参考)</li>
+        <li>执行 <code>add_tokens</code> + <code>resize_token_embeddings</code></li>
+        <li><strong>智能初始化</strong>: 把每个新 token 拆成字符, 取这些字符 embedding 的 mean 作为初始值 (语义相近)</li>
+        <li>检查 weight tying 仍然正确 (<code>embed_tokens.weight == lm_head.weight</code>), 不对自动修复</li>
+        <li>保存到新路径 (绝不覆盖原文件), 给出后续训练命令</li>
+      </ol>
+
+      <h4>扩展之后必须做什么？</h4>
+
+      <p>新加的 token 只有 <strong>"语义相近的初始 embedding"</strong>, 模型其实从没真正见过它。直接用它推理会出现:</p>
+      <ul class="bullets">
+        <li>遇到新 token 时, 模型可能直接预测 <code>&lt;|endoftext|&gt;</code> 终止</li>
+        <li>或者生成无关的输出</li>
+      </ul>
+
+      <p>所以扩展后<strong>必须做一轮 fine-tune</strong>, 让模型真正学会新 token:</p>
+
+      <pre><code class="language-bash">cd trainer
+# 用扩展后的权重作为起点, 准备一份包含新 token 的训练数据
+python train_full_sft.py \
+    --from_weight full_sft_v2 \
+    --data_path ../dataset/sft_with_new_tokens.jsonl \
+    --learning_rate 1e-6
+# 几千 step 就能"激活"新 token</code></pre>
+
+      <div class="callout note">
+        <strong>💡 实际场景示例:</strong>
+        <ul class="bullets">
+          <li><strong>金融模型</strong>: 加 token 列表 = ["EBITDA", "ROE", "P/E", "DCF", "alpha", "beta"]</li>
+          <li><strong>医学模型</strong>: 加 token 列表 = ["CT", "MRI", "PET-CT", "BNP", "HbA1c"]</li>
+          <li><strong>工具调用</strong>: 加 ["<code>&lt;tool_call&gt;</code>", "<code>&lt;tool_response&gt;</code>", "<code>&lt;arguments&gt;</code>"]</li>
+          <li><strong>多语言</strong>: 如果想加日文/韩文支持, 一般直接<em>重训 BPE</em> 更好, 单加几个 token 不够</li>
         </ul>
       </div>
     </section>

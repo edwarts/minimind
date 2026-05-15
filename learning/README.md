@@ -175,6 +175,7 @@ learning/
 ├─ server.py                     ⭐ 实时实验台 Flask 后端
 ├─ finance_dataset_builder.py    💹 金融数据微调脚本（§14.7 配套）
 ├─ enrich_pretrain_data.py       📚 预训练数据扩展脚本（§6.5 配套）
+├─ extend_vocab.py               🔧 词表扩展脚本（§17.3.4 配套）
 │
 ├─ setup_env.ps1                 🛠️ 一次性建立 venv (PowerShell)
 ├─ setup_env.bat                 🛠️ 一次性建立 venv (双击启动)
