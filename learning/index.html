@@ -48,6 +48,7 @@
       <li><a href="#architecture">🏗️ 3. 模型架构</a>
         <ul>
           <li><a href="#arch-overview">3.1 整体结构</a></li>
+          <li><a href="#arch-hidden-meaning">🧠 3.1.5 "hidden" 究竟是什么</a></li>
           <li><a href="#arch-rmsnorm">3.2 RMSNorm</a></li>
           <li><a href="#arch-rope">3.3 RoPE 旋转位置编码</a></li>
           <li><a href="#arch-attention">3.4 GQA 注意力</a></li>
@@ -555,6 +556,193 @@ python train_full_sft.py \
 
       <div class="arch-detail" id="archDetail">
         <p class="hint">👆 点击架构图中带 🔍 标记的模块查看详细解释（Token Embedding / Transformer Block / GQA + RoPE 注意力 / FeedForward / MoE / 最终 RMSNorm）</p>
+      </div>
+
+      <h3 id="arch-hidden-meaning">3.1.5 🧠 "hidden" 到底是什么？(一次讲清三个相关概念)</h3>
+
+      <p>读 LLM 代码时你会看到三个长得很像的名字, 它们指<strong>完全不同的事</strong>。先把它们分清楚, 后面所有内容都好理解:</p>
+
+      <table class="data-table">
+        <thead><tr><th>名字</th><th>是什么</th><th>MiniMind 默认值</th><th>类比</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>hidden state</code><br><small>(隐状态 / 隐向量)</small></td>
+            <td>每个 token 在某一层之后的 <strong>稠密向量表示</strong> (一个 float32 数组)</td>
+            <td>形状 <code>(B, L, 512)</code></td>
+            <td>📇 一张"理解卡片", 写着这个 token 当前的所有特征</td>
+          </tr>
+          <tr>
+            <td><code>hidden_size</code><br><small>(隐藏维度 / d_model)</small></td>
+            <td>上面那张"卡片"<strong>有多少行</strong></td>
+            <td><strong>512</strong> 维</td>
+            <td>📏 卡片的<em>宽度</em>: 越宽能装的特征越多</td>
+          </tr>
+          <tr>
+            <td><code>num_hidden_layers</code><br><small>(隐藏层数 / n_layers)</small></td>
+            <td>Transformer Block 重复 <strong>多少次</strong></td>
+            <td><strong>8</strong> 层</td>
+            <td>🏗️ 卡片被加工的<em>次数</em>: 越多加工越深入</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout note">
+        <strong>💡 一句话区分:</strong>
+        <ul class="bullets">
+          <li><strong>hidden_size = 512</strong>: 每个 token 的"理解卡片" 有 512 个数值</li>
+          <li><strong>num_hidden_layers = 8</strong>: 这张卡片要被 Transformer Block 加工 8 轮</li>
+          <li><strong>hidden state</strong>: 任意一层之后那张卡片的<em>当前内容</em></li>
+        </ul>
+      </div>
+
+      <h4>① "理解卡片"类比 — hidden state 装了什么？</h4>
+
+      <p>想象输入是 <code>"中国的首都是北京"</code>, 看"京"这个 token 的 hidden state 在 8 层 Transformer 里如何演化:</p>
+
+      <pre class="tree"><code><span class="tree-key">Layer 0 (Embedding 之后):</span>
+   卡片内容: ["我是'京'这个字符"]
+   ─ 信息量: 极少, 只是字面意思
+   ─ 还不知道前面是什么字, 也不知道'京'此处的含义
+
+<span class="tree-key">Layer 1 (一次注意力 + FFN 之后):</span>
+   卡片内容: ["我是'京'", "我前面紧挨着'北'", "我可能在'北京'里"]
+   ─ 通过 attention 看到了前文
+   ─ 开始猜测语境
+
+<span class="tree-key">Layer 2-3:</span>
+   卡片内容: + ["这是一个完整的实体'北京'", "整句是在陈述句中"]
+   ─ 开始形成"短语级"理解
+
+<span class="tree-key">Layer 4-5:</span>
+   卡片内容: + ["这是地名", "答案语境", "首都的指代"]
+   ─ 开始抽象到"语义级"
+
+<span class="tree-key">Layer 6-7:</span>
+   卡片内容: + ["这是这句话的'答案'位置", "完整意义已经清晰"]
+   ─ 任务级别理解
+
+<span class="tree-key">Layer 8 (最后一层):</span>
+   卡片内容: ["所有以上信息综合 → 准备好被 LM Head 读取"]
+   ─ LM Head 读这张卡片, 输出"下一个 token 应该是什么"的概率</code></pre>
+
+      <p>⚠️ <strong>需要澄清:</strong> 实际向量的 512 个数值 <em>没有人类可读的标签</em> — 不是"第 1 维 = 是否名词, 第 2 维 = 情感色彩"。
+        模型自己学出每一维代表什么。但功能上, 它确实可以被解读为"这个 token 此处的完整理解"。</p>
+
+      <h4>② 为什么 hidden_size 是 "模型大小的主旋钮"？</h4>
+
+      <p>每个 Transformer Block 的参数量主要来自 <strong>矩阵乘法</strong>, 矩阵的两个维度都跟 hidden_size 有关:</p>
+
+      <table class="data-table">
+        <thead><tr><th>矩阵</th><th>形状</th><th>参数量</th></tr></thead>
+        <tbody>
+          <tr><td><code>Q / K / V / O 投影</code> (Attention)</td><td><code>hidden × hidden</code></td><td>≈ 4 × hidden²</td></tr>
+          <tr><td><code>gate_proj / up_proj</code> (FFN)</td><td><code>hidden × intermediate</code></td><td>≈ 5.33 × hidden² (因 inter ≈ 2.67h)</td></tr>
+          <tr><td><code>down_proj</code> (FFN)</td><td><code>intermediate × hidden</code></td><td>≈ 2.67 × hidden²</td></tr>
+          <tr><td colspan="2"><strong>每层总计</strong></td><td><strong>≈ 12 × hidden²</strong></td></tr>
+        </tbody>
+      </table>
+
+      <p>所以总参数量 ≈ <strong>num_hidden_layers × 12 × hidden_size²</strong>。<u>hidden 翻倍 → 模型参数翻 4 倍</u>:</p>
+
+      <table class="data-table">
+        <thead><tr><th>hidden_size</th><th>每层参数</th><th>×8 层总计</th><th>类比</th></tr></thead>
+        <tbody>
+          <tr><td>256</td><td>~0.8 M</td><td>6.3 M</td><td>nano 玩具</td></tr>
+          <tr><td><strong>512</strong></td><td><strong>3.1 M</strong></td><td><strong>25 M</strong></td><td><strong>MiniMind-Small</strong></td></tr>
+          <tr><td>768</td><td>7.1 M</td><td>57 M</td><td>GPT-2 small (×16 层后 ~110M)</td></tr>
+          <tr><td>1024</td><td>12.6 M</td><td>100 M</td><td>GPT-2 medium (350M, ×24 层)</td></tr>
+          <tr><td>2048</td><td>50 M</td><td>400 M</td><td>Qwen-1.5B (×22 层)</td></tr>
+          <tr><td>4096</td><td>200 M</td><td>1.6 B</td><td>LLaMA-7B (×32 层)</td></tr>
+        </tbody>
+      </table>
+
+      <h4>③ "宽" vs "深" 的权衡</h4>
+
+      <p>有两种放大模型的方式:</p>
+      <ul class="bullets">
+        <li><strong>加宽 (hidden_size ↑)</strong>: 卡片更宽, 每层能容纳更多特征. <em>容量按平方涨</em>, 但训练显存也按平方涨</li>
+        <li><strong>加深 (num_hidden_layers ↑)</strong>: 卡片加工次数更多, 抽象层级更深. <em>容量按线性涨</em>, 也更容易出现梯度消失/爆炸</li>
+      </ul>
+
+      <p>所有现代模型的<strong>经验法则</strong> — 同等总参数预算下, 宽与深的最优比 (Touvron et al. 2023, "Scaling Laws"):</p>
+
+      <pre class="tree"><code>aspect_ratio = hidden_size / num_hidden_layers ≈ <strong>50-150</strong>
+
+例:
+  GPT-2 small:    768 / 12 = 64    ✅
+  GPT-2 medium:   1024 / 24 = 43   ⚠️ 偏深
+  LLaMA-7B:       4096 / 32 = 128  ✅
+  LLaMA-70B:      8192 / 80 = 102  ✅
+  MiniMind-Small: 512 / 8 = 64     ✅
+  MiniMind-Base:  768 / 16 = 48    ⚠️ 偏深 (有意为之, 用深度补宽度不够)</code></pre>
+
+      <p>当比值 &lt; 30: 模型太深, 训练不稳定;
+        当比值 &gt; 200: 模型太宽, 抽象能力不够。</p>
+
+      <h4>④ 不同尺度模型"卡片宽度"的真实选择</h4>
+
+      <p>下面是行业里"卡片宽度 (hidden_size) 与卡片加工次数 (num_hidden_layers) 怎么搭" 的真实样本:</p>
+
+      <table class="data-table">
+        <thead><tr><th>模型</th><th>参数</th><th>hidden</th><th>layers</th><th>比值</th><th>哲学</th></tr></thead>
+        <tbody>
+          <tr><td>MiniMind-Small</td><td>26M</td><td>512</td><td>8</td><td>64</td><td>小而平衡</td></tr>
+          <tr><td>MiniMind-Base</td><td>104M</td><td>768</td><td>16</td><td>48</td><td>用深度榨更多</td></tr>
+          <tr><td>GPT-2 small</td><td>124M</td><td>768</td><td>12</td><td>64</td><td>经典平衡</td></tr>
+          <tr><td>BERT-base</td><td>110M</td><td>768</td><td>12</td><td>64</td><td>同上</td></tr>
+          <tr><td>Qwen2-1.5B</td><td>1.5B</td><td>1536</td><td>28</td><td>55</td><td>偏深 (推理友好)</td></tr>
+          <tr><td>LLaMA-2-7B</td><td>7B</td><td>4096</td><td>32</td><td>128</td><td>宽深平衡</td></tr>
+          <tr><td>LLaMA-2-70B</td><td>70B</td><td>8192</td><td>80</td><td>102</td><td>同上</td></tr>
+          <tr><td>GPT-3</td><td>175B</td><td>12288</td><td>96</td><td>128</td><td>稍偏宽</td></tr>
+        </tbody>
+      </table>
+
+      <p>规律: 模型变大时, <strong>宽度涨得比深度快</strong>。从 1B 到 70B 参数, hidden 涨 ~5×, 层数只涨 ~3×。
+        因为宽度按平方贡献容量, 性价比更高。</p>
+
+      <h4>⑤ 在 minimind 代码里 "hidden" 出现的所有地方</h4>
+
+      <pre><code class="language-python"># model/model_minimind.py 你会看到 hidden_size 在这些地方:
+
+# 1) Embedding 层: token id → 512 维向量
+self.embed_tokens = nn.Embedding(vocab_size, hidden_size=512)
+
+# 2) Attention 投影: 512 → 512 (但内部切成 8 头, 每头 64 维)
+self.q_proj = nn.Linear(hidden_size=512, num_attention_heads*head_dim=512)
+# 这就是为什么 hidden_size 必须能被头数整除
+
+# 3) FFN 投影: 512 → 1408 → 512
+self.gate_proj = nn.Linear(hidden_size=512, intermediate_size=1408)
+self.down_proj = nn.Linear(intermediate_size=1408, hidden_size=512)
+
+# 4) RMSNorm: 沿 512 维做归一化
+self.input_layernorm = RMSNorm(hidden_size=512)
+
+# 5) LM Head: 512 → 6400 (输出 logits)
+self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
+
+# 整个 forward 流程中, hidden state 的 shape 始终是 (B, L, 512):
+#   input_ids:   (B, L)        # 整数 token id
+#   embedding:   (B, L, 512)   # 第一次变成 512 维
+#   layer 1 后:  (B, L, 512)   # 形状不变, 内容变了
+#   layer 2 后:  (B, L, 512)   # 形状不变, 内容更"深"
+#   ...
+#   layer 8 后:  (B, L, 512)   # 形状不变, 内容已饱和
+#   logits:      (B, L, 6400)  # LM Head 把 512 维变 6400 维</code></pre>
+
+      <p><strong>注意:</strong> <em>整个网络里 hidden state 的形状 (B, L, 512) 一直不变</em>。
+        每层只是<u>改写内容</u>, 不改变形状。这是 Transformer 设计的精妙之处 — 像流水线上的零件,
+        在每个工位被加工但尺寸不变。</p>
+
+      <div class="callout">
+        <strong>🎯 总结 — 3 个 "hidden" 之间的关系:</strong>
+        <ul class="bullets">
+          <li><strong>hidden state</strong> = 实际的向量, 每个 token 各一份, 每层都会更新</li>
+          <li><strong>hidden_size</strong> = 这个向量的<em>维度</em>, 是定义模型 "宽度" 的核心超参</li>
+          <li><strong>num_hidden_layers</strong> = Block 重复多少次, 是定义模型 "深度" 的核心超参</li>
+          <li>参数量 ≈ <strong>12 × layers × hidden²</strong>; hidden 翻倍 → 参数 ×4, 改它是控制模型大小最直接的方法</li>
+          <li>宽深比 hidden/layers 选 50-150 比较安全, MiniMind-Small 是 64, LLaMA-7B 是 128</li>
+        </ul>
       </div>
 
       <h3 id="arch-rmsnorm">3.2 RMSNorm — 比 LayerNorm 更简单</h3>
