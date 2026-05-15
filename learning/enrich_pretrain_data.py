@@ -49,6 +49,35 @@ except ImportError:
 #  数据源注册表
 # ============================================================================
 DATA_SOURCES = {
+    # ===== FineWeb 系列 (HuggingFace 官方, 训 4B/9B 的主力 =====
+    "fineweb_edu_10B": {
+        "loader": ("HuggingFaceFW/fineweb-edu", "sample-10BT"),
+        "text_field": "text",
+        "lang": "en",
+        "desc": "FineWeb-Edu 10B token 采样 (~50 GB) — 训 500M 模型刚好",
+        "streaming": True,
+    },
+    "fineweb_edu_100B": {
+        "loader": ("HuggingFaceFW/fineweb-edu", "sample-100BT"),
+        "text_field": "text",
+        "lang": "en",
+        "desc": "FineWeb-Edu 100B token 采样 (~500 GB) — 4B 模型 Chinchilla 完美",
+        "streaming": True,
+    },
+    "fineweb_edu_350B": {
+        "loader": ("HuggingFaceFW/fineweb-edu", "sample-350BT"),
+        "text_field": "text",
+        "lang": "en",
+        "desc": "FineWeb-Edu 350B token 采样 (~1.7 TB) — 训 17B 都够",
+        "streaming": True,
+    },
+    "fineweb_10B": {
+        "loader": ("HuggingFaceFW/fineweb", "sample-10BT"),
+        "text_field": "text",
+        "lang": "en",
+        "desc": "FineWeb 原版 10B 采样 (未做教育过滤, 多样性更高)",
+        "streaming": True,
+    },
     "zh_wiki": {
         "loader": ("wikipedia", "20231101.zh"),       # HuggingFace dataset id
         "text_field": "text",
