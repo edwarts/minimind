@@ -103,6 +103,7 @@
           <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
           <li><a href="#vocab-extend">🔧 17.3.4 词表扩展</a></li>
           <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a></li>
+          <li><a href="#single-gpu-9b">🧮 17.4.12 单卡训 9B 要多久</a></li>
         </ul>
       </li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
@@ -4856,6 +4857,207 @@ MLA: 把 KV 投影到低秩潜空间 (rank=512), 推理时再展开
         minimind 的<strong>架构本身能直接放大到 100B+ MoE</strong>, 改几个数字就行。但 1B 以上需要升级训练栈
         (FSDP / Flash Attention / 梯度检查点), 而且<strong>真正的瓶颈不是模型, 是数据 + 算力 + 评测</strong>。
         最现实的路线是先在 350M-1B 把整条 pipeline 跑通, 再考虑放大。
+      </div>
+
+      <h3 id="single-gpu-9b">17.4.12 🧮 真实案例: 单卡训 9B 中英双语要多久?</h3>
+
+      <p>这是被高频问到的问题。下面用两张主流单卡 (RTX 5090 / RTX PRO 6000 Blackwell) 算清楚:</p>
+
+      <h4>① GPU 硬件参数对比</h4>
+
+      <table class="data-table">
+        <thead><tr><th>GPU</th><th>VRAM</th><th>BF16 算力</th><th>FP8 算力</th><th>功耗</th><th>价格 (¥)</th></tr></thead>
+        <tbody>
+          <tr><td><strong>RTX 5090</strong></td><td>32 GB GDDR7</td><td>~210 TFLOPS</td><td>~420 TFLOPS</td><td>575 W</td><td>17-25k</td></tr>
+          <tr><td><strong>RTX PRO 6000 Blackwell</strong></td><td>96 GB GDDR7</td><td>~252 TFLOPS</td><td>~500 TFLOPS</td><td>600 W</td><td>60-80k</td></tr>
+          <tr style="color:var(--text-dim)"><td>(对比) H100 SXM</td><td>80 GB HBM3</td><td>989 TFLOPS</td><td>1979 TFLOPS</td><td>700 W</td><td>250k+</td></tr>
+        </tbody>
+      </table>
+
+      <p>RTX PRO 6000 用的是<strong>完整 GB202 芯片</strong> (5090 是阉割版), VRAM 是 5090 的 3 倍, 算力高 20%。</p>
+
+      <h4>② 9B 模型训练显存需求</h4>
+
+      <pre class="tree"><code>9B 模型完整训练 (标准配方):
+   权重 (bf16):             9B × 2B = 18 GB
+   梯度 (bf16):             9B × 2B = 18 GB
+   AdamW state (fp32):      9B × 8B = 72 GB
+   ─────────────────────────────────
+   原生总计:                          108 GB    🚫 5090/PRO 6000 都装不下!
+
+启用 PagedAdamW8bit (bitsandbytes) 后:
+   权重 + 梯度:                       36 GB
+   8bit AdamW state:                  18 GB
+   激活 (梯度检查点):                  ~15 GB
+   KV-Cache (训练时短上下文):          <5 GB
+   ─────────────────────────────────
+   优化后总计:                        ~74 GB
+                                                ❌ RTX 5090 (32 GB) 仍然装不下
+                                                ✅ RTX PRO 6000 (96 GB) 能装 (剩 22 GB 余量)</code></pre>
+
+      <h4>③ Chinchilla 完整预训练时间 (180B token)</h4>
+
+      <p>计算: <code>9.72 × 10²¹ FLOPs ÷ (GPU 算力 × MFU)</code></p>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>装得下?</th><th>有效算力 (MFU 30%)</th><th>时间</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>RTX 5090 BF16</td>
+            <td>❌</td>
+            <td>63 TFLOPS</td>
+            <td><span style="color:var(--bad)">~4.9 年</span> (只是理论值)</td>
+          </tr>
+          <tr>
+            <td>RTX 5090 FP8</td>
+            <td>❌</td>
+            <td>105 TFLOPS</td>
+            <td><span style="color:var(--bad)">~2.9 年</span> (只是理论值)</td>
+          </tr>
+          <tr>
+            <td><strong>RTX PRO 6000 Blackwell BF16</strong></td>
+            <td>✅</td>
+            <td>76 TFLOPS</td>
+            <td><span style="color:var(--hl)"><strong>~4.07 年</strong></span></td>
+          </tr>
+          <tr>
+            <td><strong>RTX PRO 6000 Blackwell FP8</strong></td>
+            <td>✅</td>
+            <td>125 TFLOPS</td>
+            <td><span style="color:var(--hl)"><strong>~2.46 年</strong></span></td>
+          </tr>
+          <tr style="color:var(--text-dim)"><td>(对比) 8× H100 BF16</td><td>✅</td><td>3,160 TFLOPS</td><td>~6 天</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <strong>🚫 结论很清楚: 单卡 9B 完整预训练根本不现实</strong>, 哪怕用 RTX PRO 6000 + FP8 还要 2.5 年。<br>
+        即使你愿意等, 这期间电费 (600W × 24h × 900 天) ~13,000 度电也是大几千块钱。
+      </div>
+
+      <h4>④ 但单卡能做这些 (现实可行的方案)</h4>
+
+      <table class="data-table">
+        <thead><tr><th>任务</th><th>RTX 5090 (32GB)</th><th>RTX PRO 6000 (96GB)</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>1B Dense 完整预训练 (20B token)</td>
+            <td>✅ ~12 天</td>
+            <td>✅ ~10 天</td>
+          </tr>
+          <tr>
+            <td>3B Dense 完整预训练 (60B token)</td>
+            <td>⚠️ 边缘, 需 PagedAdamW8bit</td>
+            <td>✅ ~2 个月</td>
+          </tr>
+          <tr>
+            <td><strong>4B Dense 完整预训练 (80B token)</strong></td>
+            <td>❌ 装不下</td>
+            <td>✅ ~225 天 BF16 / 140 天 FP8</td>
+          </tr>
+          <tr>
+            <td><strong>9B 续训 (CPT) 10-20B token ⭐</strong></td>
+            <td>需 QLoRA, ~1-2 个月</td>
+            <td>✅ ~3-6 个月 BF16 / 2-4 个月 FP8</td>
+          </tr>
+          <tr>
+            <td>9B SFT 5B token</td>
+            <td>QLoRA, ~3 周</td>
+            <td>✅ ~1.5 个月</td>
+          </tr>
+          <tr>
+            <td>9B LoRA (10M-50M LoRA 参数, 50k 样本)</td>
+            <td>✅ 12 小时</td>
+            <td>✅ 12 小时</td>
+          </tr>
+          <tr>
+            <td>9B QLoRA (4-bit 主体 + LoRA)</td>
+            <td>✅ 24 小时</td>
+            <td>✅ 12 小时</td>
+          </tr>
+          <tr>
+            <td>9B 模型推理 (8K 上下文)</td>
+            <td>⚠️ 慢 (需 quantize 到 4-8 bit)</td>
+            <td>✅ 流畅</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4>⑤ 推荐路线: 持续预训练 (CPT) 而不是从零训</h4>
+
+      <p>如果你真想要一个中英双语 9B 模型, 而且只有 1 张 RTX PRO 6000:</p>
+
+      <pre><code class="language-bash"># Step 1: 起点用开源 9B 中英基座 (省 4 年训练时间)
+# Qwen-2.5-7B 已经中英双语都不错
+git clone https://huggingface.co/Qwen/Qwen2.5-7B  ../Qwen2.5-7B
+
+# Step 2: 准备 10-20B 强化中文数据
+. .\learning\activate.ps1
+cd learning
+python enrich_pretrain_data.py `
+    --source fineweb_edu_10B,zh_wiki,code_python `
+    --target-size-gb 30 `
+    --output ../dataset/cpt_zh_en.jsonl
+
+# Step 3: 改个 train_pretrain.py 加载 Qwen, 做 CPT
+# (这一步需要适配 Qwen 的 config 和 tokenizer)
+python train_pretrain.py `
+    --data_path ../dataset/cpt_zh_en.jsonl `
+    --learning_rate 1e-5 `
+    --batch_size 1 --accumulation_steps 32 `
+    --from_weight qwen2.5-7b
+# RTX PRO 6000 BF16: ~3-6 个月
+# RTX PRO 6000 FP8:  ~2-4 个月</code></pre>
+
+      <h4>⑥ 想从零训 9B? 那就上多卡</h4>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>9B Chinchilla 时间</th><th>硬件成本</th><th>电费 (¥0.5/kWh)</th></tr></thead>
+        <tbody>
+          <tr><td>1× RTX PRO 6000 BF16</td><td>4 年</td><td>¥80k</td><td>¥6,400</td></tr>
+          <tr><td>2× RTX PRO 6000 (NVLink 桥)</td><td>~2 年</td><td>¥160k+</td><td>¥6,400</td></tr>
+          <tr><td>4× RTX PRO 6000 (FSDP)</td><td>~1 年</td><td>¥320k</td><td>¥6,400</td></tr>
+          <tr><td>8× RTX PRO 6000 (FSDP, PCIe)</td><td>~6 个月</td><td>¥640k</td><td>¥6,400</td></tr>
+          <tr style="background:rgba(245,158,11,.05)"><td><strong>8× H100 SXM (NVLink 4.0)</strong></td><td><strong>~6 天</strong></td><td>¥2M+ (或租)</td><td>¥570</td></tr>
+          <tr style="background:rgba(20,184,166,.05)"><td><strong>云端 8× H100 (按需租)</strong></td><td><strong>~6 天</strong></td><td>¥30-80/小时 × 144h ≈ ¥5-12k</td><td>-</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>洞见:</strong> 自购 4-8× RTX PRO 6000 工作站 ≈ 1 张 H100, 而且 H100 NVLink 互联远快于 PCIe 卡。
+        <strong>如果你只是想训一次, 云租 H100 比自购消费级卡省钱省时</strong>。</p>
+
+      <h4>⑦ 用 scale_config.py 自己算</h4>
+
+      <pre><code class="language-bash">. .\learning\activate.ps1
+cd learning
+
+# 算单卡 RTX 5090 (BF16)
+python scale_config.py --target 9B --gpu 5090
+
+# 算单卡 RTX 5090 + FP8
+python scale_config.py --target 9B --gpu 5090-fp8
+
+# 算单卡 RTX PRO 6000 + FP8
+python scale_config.py --target 9B --gpu RTX-PRO-6000-fp8
+
+# 算 8 张 H100 FP8 (云租实际配置)
+python scale_config.py --target 9B --gpus 8 --gpu H100-fp8
+
+# 算 1B 模型在 5090 上 (实际可行!)
+python scale_config.py --target 1B --gpu 5090
+
+# 自定义你的真实数据量 (Chinchilla 默认会过大, 实际可以少)
+# 工具自动按 Chinchilla 算 token, 想测续训 20B token 的真实场景:
+# 可以临时改 PRESETS["9B"] 或者用 --hidden/--layers 自定义</code></pre>
+
+      <div class="callout">
+        <strong>🎯 最务实建议 (单 GPU 用户):</strong>
+        <ol class="bullets">
+          <li><strong>RTX 5090</strong>: 留在 1B-3B Dense, 9B 只做 QLoRA SFT</li>
+          <li><strong>RTX PRO 6000 Blackwell</strong>: 全能, 但 9B 完整预训不要做; 9B CPT (10-20B token) 是甜蜜点</li>
+          <li>想真的训 9B: 用<strong>云端 8× H100 按需租</strong>, ¥5-12k 6 天搞定, 比熬 2-4 年实在</li>
+          <li>始终不变: <strong>先训 1B-3B 跑通 pipeline + 评测</strong>, 再决定要不要砸钱训 9B</li>
+        </ol>
       </div>
     </section>
 

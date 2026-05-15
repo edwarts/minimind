@@ -129,19 +129,23 @@ def estimate_memory_gb(d: ModelDims, dtype_bytes: int = 2) -> dict:
 
 
 def estimate_training_time(active_params: float, total_tokens: float, gpus: int = 1,
-                            gpu_tflops: float = 312) -> dict:
+                            gpu_tflops: float = 312, mfu: float = 0.4) -> dict:
     """估算训练时间.
 
     Args:
         active_params: 每次 forward+backward 激活的参数量
         total_tokens: 训练数据总 token 数 (Chinchilla 推荐)
         gpus: GPU 数量
-        gpu_tflops: 每张 GPU 的 bf16 算力 (A100=312, H100=989, 4090=165, 3090=71)
+        gpu_tflops: 每张 GPU 的 bf16/fp8 算力 (按 GPU 型号传不同值)
+        mfu:         model FLOPs utilization (0.4 数据中心 / 0.3 消费级)
     """
     # 经验公式: 1 step = 6 * active_params * batch_tokens FLOPs (forward + backward)
     flops_per_token = 6 * active_params
     total_flops = flops_per_token * total_tokens
-    # MFU (model FLOPs utilization) 实际 ~40-50%
+    # MFU (model FLOPs utilization)
+    # 数据中心卡 (A100/H100, 有 NVLink): 0.4-0.5
+    # 消费级 / 工作站卡 (PCIe only): 0.25-0.35
+    # FP8 训练通常比 BF16 MFU 低 5-10%
     mfu = 0.4
     effective_tflops = gpus * gpu_tflops * mfu
     seconds = total_flops / (effective_tflops * 1e12)
@@ -228,8 +232,9 @@ def main():
     ap.add_argument("--topk", type=int, default=2, help="每 token 激活的专家数 (MoE)")
     ap.add_argument("--gpus", type=int, default=1, help="估算用的 GPU 数量")
     ap.add_argument("--gpu", default="3090",
-                    choices=["3090", "4090", "A100", "H100", "MI300X"],
-                    help="GPU 型号 (影响时间估算)")
+                    choices=["3090", "4090", "5090", "5090-fp8", "RTX-PRO-6000",
+                              "RTX-PRO-6000-fp8", "A100", "H100", "H100-fp8", "MI300X"],
+                    help="GPU 型号 (影响时间估算; '-fp8' 后缀表示用 FP8 训练)")
     ap.add_argument("--list", action="store_true", help="列出全部预设规模后退出")
     args = ap.parse_args()
 
@@ -278,10 +283,34 @@ def main():
     # ==== 计算 ====
     p = calc_params(d)
     mem = estimate_memory_gb(d)
-    gpu_tflops = {"3090": 71, "4090": 165, "A100": 312, "H100": 989, "MI300X": 1300}[args.gpu]
+    # 各 GPU 的有效 BF16 TFLOPS (FP32 accum), 以及 FP8 加速版本
+    # 数据来自厂商发布 / 第三方实测, 都是 "Dense" 数字 (不算 2x sparsity)
+    gpu_tflops_table = {
+        "3090":              71,    # Ampere, 24 GB GDDR6X
+        "4090":              165,   # Ada, 24 GB GDDR6X
+        "5090":              210,   # Blackwell consumer, 32 GB GDDR7, BF16
+        "5090-fp8":          420,   # Same chip, FP8 模式 (实战 MFU 会降)
+        "RTX-PRO-6000":      252,   # Blackwell workstation 完整 GB202, 96 GB GDDR7, BF16
+        "RTX-PRO-6000-fp8":  500,   # FP8 模式
+        "A100":              312,
+        "H100":              989,
+        "H100-fp8":          1979,  # H100 SXM5 FP8 dense
+        "MI300X":            1300,
+    }
+    gpu_tflops = gpu_tflops_table[args.gpu]
+    # MFU 因 GPU 类型而异
+    consumer_gpus = ("3090", "4090", "5090", "5090-fp8", "RTX-PRO-6000", "RTX-PRO-6000-fp8")
+    if args.gpu in consumer_gpus:
+        mfu = 0.30   # PCIe-only 工作站 / 消费级 GPU 实际 MFU
+        if args.gpu.endswith("-fp8"):
+            mfu = 0.25   # FP8 训练 MFU 略低 (数据通路开销)
+    else:
+        mfu = 0.40   # 数据中心 GPU 配合 NVLink/SXM
+        if args.gpu.endswith("-fp8"):
+            mfu = 0.35
     chinch_tokens = chinchilla_tokens(p["active"])
     time_est = estimate_training_time(p["active"], chinch_tokens, gpus=args.gpus,
-                                       gpu_tflops=gpu_tflops)
+                                       gpu_tflops=gpu_tflops, mfu=mfu)
 
     # ==== 输出 ====
     print(f"\n{'='*70}")
@@ -322,9 +351,15 @@ def main():
 
     print(f"\n[训练时间估算 ({args.gpus}× {args.gpu})]")
     print(f"   总算力                      : {time_est['total_pflops']:.2f} PFlops·s")
+    print(f"   使用 MFU                    : {mfu*100:.0f}% ({'消费级/工作站' if args.gpu in consumer_gpus else '数据中心'})")
+    print(f"   单卡有效 BF16/FP8 算力     : {gpu_tflops * mfu:.0f} TFLOPS")
     print(f"   预计时间                    : {time_est['gpu_days']:.1f} 天 ({time_est['gpu_hours']:.0f} 小时)")
-    if time_est['gpu_days'] > 30:
-        print(f"   ⚠️  超过 1 个月, 强烈建议增加 GPU 数量")
+    if time_est['gpu_days'] > 365:
+        print(f"   🚫 超过 1 年, 单卡完全不现实!")
+        print(f"      建议: 用续训 (CPT, 从开源 9B 起步) + 10-20B token 子集")
+        print(f"      或者: 上多卡 ({max(8, int(time_est['gpu_days']/30))} × {args.gpu} 能压到 1 个月内)")
+    elif time_est['gpu_days'] > 30:
+        print(f"   ⚠️  超过 1 个月, 建议增加 GPU 数量或减少数据量")
 
     emit_config(d, p)
 
