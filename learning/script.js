@@ -2537,6 +2537,11 @@ function initVocab() {
     });
   }
 
+  // 预置词表包按钮
+  document.querySelectorAll('.vocab-pack-btn').forEach(btn => {
+    btn.addEventListener('click', () => vocabApplyPack(btn.getAttribute('data-pack')));
+  });
+
   // 当 §17.3 进入视口时, 如果还没加载过, 自动 fetch 第一页
   const sentinel = document.getElementById('e2e-vocab') ||
                    document.querySelector('[id="e2e-vocab"]') ||
@@ -2704,6 +2709,75 @@ async function vocabLoadEmbedding(tokenId) {
   } catch (e) {
     el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
   }
+}
+
+// Inline 词表包内容 (避免额外网络请求, 启动即可用)
+// 与 learning/vocab_packs/*.txt 内容保持同步
+const VOCAB_PACKS = {
+  finance: [
+    'EBITDA','EBIT','NOPAT','COGS','OPEX','CAPEX','DA','FCFF','FCFE','OCF','WACC',
+    'P/E','P/B','P/S','PEG','EV','EV/EBITDA','DCF','NPV','IRR','ROE','ROA','ROIC','ROCE','EPS','DPS','BPS','NAV',
+    'VaR','CVaR','Sharpe','Sortino','Calmar','beta','alpha','drawdown','MDD','volatility','skew','kurtosis',
+    'delta','gamma','theta','vega','rho','strike','moneyness','ATM','ITM','OTM','implied','HV','IV','smile',
+    'Black-Scholes','binomial','bull','bear','long','short','hedge','arbitrage','spread','liquidity','slippage',
+    'basis','contango','backwardation','OHLC','candlestick','MACD','RSI','KDJ','Bollinger','EMA','SMA','VWAP',
+    'ATR','OBV','ADX','Ichimoku','Fibonacci','breakout','pullback',
+    'BTC','ETH','USDT','USDC','DeFi','NFT','DEX','CEX','TVL','APY','stablecoin','blockchain','on-chain','off-chain',
+    'SEC','FINRA','SIPC','CFTC','SOX','GAAP','IFRS','IPO','SPAC','LBO','M&A','buyback','dividend',
+    '股票','债券','基金','期货','期权','外汇','利率','汇率','收益率','波动率','流动性','市值','成交量',
+    '涨停','跌停','做多','做空','对冲','套利','止损','止盈','开仓','平仓','持仓','建仓','减仓',
+    '量化','高频','牛市','熊市','震荡','回调','反弹','分红','配股','增发','回购',
+    '财报','年报','季报','营收','净利润','毛利率','现金流','资产负债表','利润表','公允价值','商誉','减值','摊销','所得税',
+    '央行','证监会','银保监会','注册制','科创板','创业板','主板','A股','H股','ETF','LOF','QFII','RQFII',
+  ],
+  physics: [
+    'velocity','acceleration','momentum','torque','inertia','centripetal','Newtonian','Lagrangian','Hamiltonian','Coriolis','Foucault',
+    'joule','watt','newton','pascal','hertz','kelvin','mole','candela','ampere','ohm','volt','weber','tesla','henry','lumen','becquerel','gray','sievert',
+    'kJ','MJ','GW','kW','MeV','GeV','TeV','keV','eV',
+    'qubit','spinor','superposition','entanglement','decoherence','Schrödinger','Heisenberg','Planck','Bohr','Dirac','Pauli','Bose','Fermi',
+    'boson','fermion','eigenstate','eigenvalue','wavefunction','operator','commutator','expectation','amplitude','collapse','measurement','observable',
+    'Hilbert','bracket','bra','ket',
+    'Lorentz','Minkowski','geodesic','spacetime','event','4-vector','worldline','relativistic','Einstein','Riemann','metric','tensor','curvature','manifold',
+    'entropy','enthalpy','Gibbs','Helmholtz','Carnot','Maxwell-Boltzmann','Boltzmann','partition','Clausius','isothermal','isobaric','adiabatic','isentropic',
+    'ensemble','microcanonical','canonical',
+    'Maxwell','Faraday','Ampere','Coulomb','Gauss','Lenz','gauge','divergence','curl','laplacian','permittivity','permeability','solenoid','inductance','capacitance',
+    'lepton','quark','hadron','neutrino','photon','gluon','Higgs','muon','tauon','pion','kaon','baryon','antiparticle','positron',
+    '∇','∂','∫','∮','∑','∏','ψ','φ','ω','λ','μ','σ','δ','ε','θ','τ','α','β','γ','Γ','Δ','Λ','Π','Σ','Φ','Ψ','Ω','ℏ','ℵ','∞',
+    '力学','量子','波函数','量子态','叠加态','纠缠态','自旋','能级','跃迁','辐射','衰变','半衰期','裂变','聚变',
+    '中子','质子','电子','中微子','夸克','胶子','玻色子','费米子','光子','引力',
+    '电场','磁场','电流','电压','电阻','电容','电感','磁通量','波长','频率','振幅','相位',
+    '干涉','衍射','偏振','散射','反射','折射','共振','谐振','驻波','横波','纵波',
+    '动量','角动量','惯性','质心','转动惯量','牛顿','开普勒','伽利略','爱因斯坦','玻尔','薛定谔','海森堡','狄拉克','费曼','霍金',
+  ],
+};
+
+function vocabApplyPack(packName) {
+  const input = document.getElementById('vocabExtendInput');
+  if (!input) return;
+  if (packName === 'clear') {
+    input.value = '';
+    document.getElementById('vocabExtendResult').innerHTML = '';
+    return;
+  }
+  let tokens = [];
+  if (packName === 'all') {
+    tokens = [...VOCAB_PACKS.finance, ...VOCAB_PACKS.physics];
+  } else if (VOCAB_PACKS[packName]) {
+    tokens = VOCAB_PACKS[packName];
+  } else {
+    return;
+  }
+  input.value = tokens.join(',');
+  // 显示提示, 但不自动调真实 tokenizer (200+ 个 token 调用会慢)
+  document.getElementById('vocabExtendResult').innerHTML = `
+    <div style="background:rgba(99,102,241,.08);padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.6">
+      ✅ 已载入 <strong>${tokens.length}</strong> 个 ${packName === 'all' ? '混合' : packName === 'finance' ? '金融' : '物理学'} 词表 token 到上方输入框<br>
+      <span style="color:var(--text-dim);font-size:12px">
+        • 点击 <strong>🔍 预览切分</strong> 看每个词在现 BPE 下的切分情况 (会花几秒, 因为要调 ${tokens.length} 次 tokenizer)<br>
+        • 满意了直接在终端运行: <code style="background:var(--code-bg);padding:2px 6px">python learning/extend_vocab.py --pack ${packName === 'all' ? 'finance,physics' : packName}</code>
+      </span>
+    </div>
+  `;
 }
 
 async function vocabExtendCheck() {

@@ -55,12 +55,14 @@ from transformers import AutoTokenizer
 
 
 def parse_tokens(raw: str) -> list[str]:
-    """逗号/换行分隔的字符串 → token 列表 (去重 + 去空)."""
+    """逗号/换行分隔的字符串 → token 列表 (去重 + 去空, 跳过 # 注释行)."""
     parts = []
     for ln in raw.replace(",", "\n").split("\n"):
         t = ln.strip()
-        if t:
-            parts.append(t)
+        # 跳过空行和注释
+        if not t or t.startswith("#"):
+            continue
+        parts.append(t)
     # 保序去重
     seen = set()
     out = []
@@ -69,6 +71,26 @@ def parse_tokens(raw: str) -> list[str]:
             seen.add(p)
             out.append(p)
     return out
+
+
+# 预置词表包: 把常见领域的 token 列表打包成 .txt 文件
+PACKS_DIR = Path(__file__).resolve().parent / "vocab_packs"
+AVAILABLE_PACKS = {
+    "finance": PACKS_DIR / "finance.txt",
+    "physics": PACKS_DIR / "physics.txt",
+}
+
+
+def load_pack(name: str) -> list[str]:
+    """读取一个预置词表包."""
+    if name not in AVAILABLE_PACKS:
+        avail = ", ".join(AVAILABLE_PACKS.keys())
+        raise ValueError(f"未知词表包 '{name}'. 可选: {avail}")
+    path = AVAILABLE_PACKS[name]
+    if not path.exists():
+        raise FileNotFoundError(f"词表包文件不存在: {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        return parse_tokens(f.read())
 
 
 def smart_init_embedding(model, tokenizer, new_tokens: list[str], old_size: int):
@@ -123,6 +145,10 @@ def main():
                     help='逗号分隔的新 token 列表, e.g. "<tool>,GPT-4,量子计算"')
     ap.add_argument("--tokens-file", default="",
                     help="一行一个 token 的文本文件路径")
+    ap.add_argument("--pack", default="",
+                    help=f"使用预置词表包. 可选: {', '.join(AVAILABLE_PACKS.keys())} (逗号分隔多选)")
+    ap.add_argument("--list-packs", action="store_true",
+                    help="列出全部预置词表包后退出")
     ap.add_argument("--weight", default="full_sft",
                     help="基于哪个权重前缀做 resize (默认 full_sft)")
     ap.add_argument("--hidden_size", type=int, default=512)
@@ -135,14 +161,43 @@ def main():
                     help="加载模型用什么设备 (CPU 即可, 不需要 GPU)")
     args = ap.parse_args()
 
+    # ── 0. --list-packs ──
+    if args.list_packs:
+        print("\n可用的预置词表包:")
+        for name, path in AVAILABLE_PACKS.items():
+            try:
+                toks = load_pack(name)
+                print(f"  {name:10s}  {len(toks):>4d} tokens   ({path})")
+                # 预览前 5 个
+                preview = ", ".join(toks[:5])
+                print(f"             例: {preview} ...")
+            except Exception as e:
+                print(f"  {name:10s}  [ERROR]  {e}")
+        print()
+        print("用法: python extend_vocab.py --pack finance")
+        print("      python extend_vocab.py --pack finance,physics   (合并多包)")
+        return
+
     # ── 1. 收集 token 列表 ──
     tokens_raw = args.tokens
     if args.tokens_file:
         with open(args.tokens_file, "r", encoding="utf-8") as f:
             tokens_raw += "\n" + f.read()
+    pack_tokens = []
+    if args.pack:
+        for pack_name in [p.strip() for p in args.pack.split(",") if p.strip()]:
+            try:
+                pack_list = load_pack(pack_name)
+                print(f"[pack] 加载 '{pack_name}' ({len(pack_list)} tokens)")
+                pack_tokens.extend(pack_list)
+            except Exception as e:
+                print(f"[ERR] {e}", file=sys.stderr)
+                sys.exit(1)
+    if pack_tokens:
+        tokens_raw += "\n" + "\n".join(pack_tokens)
     new_tokens = parse_tokens(tokens_raw)
     if not new_tokens:
-        print("[ERR] 没提供任何 token (用 --tokens 或 --tokens-file)", file=sys.stderr)
+        print("[ERR] 没提供任何 token (用 --tokens / --tokens-file / --pack)", file=sys.stderr)
         sys.exit(1)
 
     print("=" * 60)

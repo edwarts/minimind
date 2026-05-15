@@ -2602,6 +2602,27 @@ kbd {
   color: var(--text-dim);
 }
 
+.vocab-pack-btn {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 5px 12px;
+  border-radius: 14px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.vocab-pack-btn:hover {
+  background: linear-gradient(135deg, rgba(99,102,241,.15), rgba(20,184,166,.08));
+  border-color: var(--accent);
+  color: var(--accent);
+  transform: translateY(-1px);
+}
+.vocab-pack-btn[data-pack="clear"] {
+  background: var(--bg-card);
+  color: var(--text-dim);
+}
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }

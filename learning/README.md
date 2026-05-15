@@ -176,6 +176,9 @@ learning/
 ├─ finance_dataset_builder.py    💹 金融数据微调脚本（§14.7 配套）
 ├─ enrich_pretrain_data.py       📚 预训练数据扩展脚本（§6.5 配套）
 ├─ extend_vocab.py               🔧 词表扩展脚本（§17.3.4 配套）
+├─ vocab_packs/                  📦 预置词表包
+│   ├─ finance.txt              📈 金融领域 (~180 token)
+│   └─ physics.txt              ⚛️ 物理学领域 (~220 token)
 │
 ├─ setup_env.ps1                 🛠️ 一次性建立 venv (PowerShell)
 ├─ setup_env.bat                 🛠️ 一次性建立 venv (双击启动)

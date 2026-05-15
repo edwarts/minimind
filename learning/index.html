@@ -4210,8 +4210,81 @@ python train_pretrain.py --from_resume 1</code></pre>
           </label>
           <button id="vocabExtendCheckBtn" class="primary-btn" style="margin-top:18px">🔍 预览切分</button>
         </div>
+        <div class="vocab-pack-buttons" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span style="font-size:12px;color:var(--text-dim)">📦 一键加载预置词表包:</span>
+          <button class="vocab-pack-btn" data-pack="finance">📈 金融包 (~180 词)</button>
+          <button class="vocab-pack-btn" data-pack="physics">⚛️ 物理学包 (~220 词)</button>
+          <button class="vocab-pack-btn" data-pack="all">🧪 全部 (混合)</button>
+          <button class="vocab-pack-btn" data-pack="clear">↻ 清空</button>
+        </div>
         <div id="vocabExtendResult" style="margin-top:12px"></div>
       </div>
+
+      <h4>📦 预置词表包</h4>
+
+      <p>我准备了两个常见领域的词表包, 放在 <code>learning/vocab_packs/</code>:</p>
+
+      <table class="data-table">
+        <thead><tr><th>包名</th><th>数量</th><th>包含什么</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>finance.txt</code></td>
+            <td>~180</td>
+            <td>
+              <strong>报表项</strong> (EBITDA, OPEX, FCFE...), <strong>估值</strong> (P/E, DCF, IRR, WACC...),
+              <strong>风险</strong> (VaR, Sharpe, beta, alpha, MDD...), <strong>期权</strong> (delta, gamma, theta, vega, ATM, ITM...),
+              <strong>技术指标</strong> (MACD, RSI, KDJ, VWAP, ATR...), <strong>加密</strong> (BTC, ETH, DeFi, NFT...),
+              <strong>监管</strong> (SEC, IPO, M&A, LBO...), <strong>中文常用</strong> (股票, 期权, 套利, 量化, 牛市, 财报, 营收, A股, ETF...)
+            </td>
+          </tr>
+          <tr>
+            <td><code>physics.txt</code></td>
+            <td>~220</td>
+            <td>
+              <strong>经典力学</strong> (Lagrangian, Hamiltonian, Coriolis...), <strong>SI 单位</strong> (J, W, N, Pa, eV, MeV...),
+              <strong>量子</strong> (qubit, superposition, entanglement, Schrödinger, Heisenberg, Pauli, Hilbert...),
+              <strong>相对论</strong> (Lorentz, Minkowski, geodesic, 4-vector, tensor...),
+              <strong>热力学</strong> (entropy, enthalpy, Carnot, Boltzmann...),
+              <strong>电磁</strong> (Maxwell, Faraday, gauge, divergence, curl...),
+              <strong>粒子</strong> (lepton, quark, neutrino, photon, Higgs...),
+              <strong>希腊符号</strong> (∇ ∂ ∫ ∮ ∑ ψ φ ω λ μ σ δ ε θ τ ℏ Ω ...),
+              <strong>中文术语</strong> (量子, 波函数, 自旋, 跃迁, 衰变, 玻色子, 费米子, 牛顿, 爱因斯坦, 薛定谔...)
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="cli-card">
+        <div class="cli-title">▶️ 一键应用预置包</div>
+        <pre><code class="language-bash">. .\learning\activate.ps1
+cd learning
+
+# 列出可用的包
+python extend_vocab.py --list-packs
+
+# 加金融包
+python extend_vocab.py --pack finance
+
+# 加物理学包
+python extend_vocab.py --pack physics
+
+# 两个都加 (合并 ~220 个 token)
+python extend_vocab.py --pack finance,physics
+
+# 包 + 自定义 token 混搭
+python extend_vocab.py --pack finance --tokens "我的特殊标记,公司名"
+
+# 自定义后缀
+python extend_vocab.py --pack physics --suffix sci</code></pre>
+      </div>
+
+      <p>跑完一次后, 输出文件:</p>
+      <ul class="bullets">
+        <li><code>./model_v2/</code> (或自定义后缀) —— 含 ~6510 + ~6520 token 的新 tokenizer</li>
+        <li><code>./out/full_sft_512_v2.pth</code> —— 已 resize + 智能初始化的新权重</li>
+      </ul>
+
+      <p>然后必须再做一轮 SFT 让模型真正"激活"这些新 token (见 §17.3.4 末尾的训练命令)。</p>
 
       <h4>实战: <code>learning/extend_vocab.py</code></h4>
 
