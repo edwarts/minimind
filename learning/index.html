@@ -51,10 +51,11 @@
           <li><a href="#arch-hidden-meaning">🧠 3.1.5 "hidden" 究竟是什么</a></li>
           <li><a href="#arch-rmsnorm">3.2 RMSNorm</a></li>
           <li><a href="#arch-rope">3.3 RoPE 旋转位置编码</a></li>
-          <li><a href="#arch-attention">3.4 GQA 注意力</a></li>
-          <li><a href="#arch-mlp">3.5 SwiGLU MLP</a></li>
-          <li><a href="#arch-deep-dive">🔬 3.6 一个 token 的完整旅程</a></li>
-          <li><a href="#arch-embedding-deep-dive">🔬 3.7 文本→向量 Embedding 详解</a></li>
+          <li><a href="#arch-attention-deep">🎓 3.4 注意力机制完全理解</a></li>
+          <li><a href="#arch-attention">3.5 GQA 注意力</a></li>
+          <li><a href="#arch-mlp">3.6 SwiGLU MLP</a></li>
+          <li><a href="#arch-deep-dive">🔬 3.7 一个 token 的完整旅程</a></li>
+          <li><a href="#arch-embedding-deep-dive">🔬 3.8 文本→向量 Embedding 详解</a></li>
           <li><a href="#arch-dim-guide">🔬 3.8 维度参数完全指南 (dim 怎么定)</a></li>
         </ul>
       </li>
@@ -780,7 +781,406 @@ self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
         <p class="cap">每条线代表一个频率维度的 Q 向量被旋转的角度。位置越远，高频维度旋转越快。MiniMind 使用 <code>rope_theta = 1e6</code> 来对长上下文友好。</p>
       </div>
 
-      <h3 id="arch-attention">3.4 GQA — 分组查询注意力</h3>
+      <h3 id="arch-attention-deep">3.4 🎓 注意力机制完全理解 — 从 "Attention is All You Need" 到 minimind 代码</h3>
+
+      <p>这一节把 Transformer 最核心、也最难"真正搞懂"的概念 — <strong>Q / K / V 注意力</strong> — 从动机讲到原论文公式, 再讲到 minimind 代码每一行, 最后用真实输入 <code>"北京是中国的首都"</code> 跑一遍 trace。读完你会真正理解"为什么注意力能让 LLM 工作"。</p>
+
+      <h4>① 起点动机: 为什么需要 Attention？</h4>
+
+      <p><strong>Transformer 之前 (2017 年前)</strong>, 主流序列模型是 <em>RNN / LSTM</em>。它们有两个致命问题:</p>
+
+      <table class="data-table">
+        <thead><tr><th>问题</th><th>RNN / LSTM</th><th>Transformer Attention</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>必须顺序处理</strong></td>
+            <td>第 t 步必须等第 t-1 步算完才能算 (因果链)</td>
+            <td>所有 t 同时算 → GPU 完美并行 → 训练快 10×+</td>
+          </tr>
+          <tr>
+            <td><strong>长距离信息衰减</strong></td>
+            <td>"北京"和100 个 token 之外的"首都"之间, 信息每步乘一次, 几乎丢光</td>
+            <td>任意两个 token 可以直接看到对方, 距离不影响</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p>2017 年 Vaswani 等人在 <em><a href="https://arxiv.org/abs/1706.03762" target="_blank">Attention is All You Need</a></em>
+        中提出一个激进想法: <strong>抛弃 RNN, 让每个 token "看一眼"序列中所有其他 token, 自己挑要看哪些</strong>。
+        这就是 Attention 机制。</p>
+
+      <h4>② 核心类比: 图书馆查询</h4>
+
+      <p>想象你在写一篇关于巴黎的文章, 当前位置要填一个空: <code>"巴黎是法国的____"</code>。你脑中:</p>
+
+      <pre class="tree"><code><span class="tree-key">你 (当前位置, '____')</span> 发起一个查询:
+   "我需要一个'国家首都'类型的概念, 跟前文'巴黎'相关"
+   ↑ 这就是 <strong>Q (Query) 向量</strong>
+
+<span class="tree-key">图书馆里每本书</span> (前面每个 token) 都有:
+   ┌─ 一张目录卡片 ─→ "我是关于什么的"     ← <strong>K (Key) 向量</strong>
+   └─ 内容           ─→ "我能贡献什么信息"   ← <strong>V (Value) 向量</strong>
+
+你怎么查?
+   1. 把你的 Q 和每本书的 K 做相似度计算
+   2. 跟你需求最相关的书, 权重最高
+   3. 按权重把这些书的 V 加起来
+
+输出 = Σ (相似度权重 × 每本书的内容)</code></pre>
+
+      <p>这就是 Attention 的全部本质。Q 是"我要找什么", K 是"我是什么", V 是"我能提供什么"。
+        <strong>它们都是从同一个 hidden state 投影出来的, 只是经过三个不同的线性层</strong>:</p>
+
+      <pre><code class="language-python"># model/model_minimind.py:159-161
+self.q_proj = nn.Linear(hidden_size, num_attention_heads * head_dim)   # 学"我要找什么"
+self.k_proj = nn.Linear(hidden_size, num_kv_heads * head_dim)          # 学"我是什么"
+self.v_proj = nn.Linear(hidden_size, num_kv_heads * head_dim)          # 学"我能提供什么"</code></pre>
+
+      <p><strong>W_Q, W_K, W_V 三个矩阵就是 attention 的<em>全部可学习参数</em></strong> (加上 W_O 输出投影)。
+        训练就是让它们学会"如何提问 / 如何标识自己 / 如何回应"。</p>
+
+      <h4>③ 原论文公式逐项拆解</h4>
+
+      <div class="formula" style="font-size:18px">
+        \[ \text{Attention}(Q, K, V) = \text{softmax}\left(\frac{Q K^T}{\sqrt{d_k}}\right) V \]
+      </div>
+
+      <p>逐项解释每一步在做什么:</p>
+
+      <table class="data-table">
+        <thead><tr><th>步骤</th><th>公式片段</th><th>语义</th><th>在 minimind 代码中</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>1. 内积</td>
+            <td>\( Q K^T \)</td>
+            <td><strong>"我要找的"和"每个 K"的相似度</strong>。值大 = 相关, 值小 = 不相关</td>
+            <td><code>xq @ xk.transpose(-2, -1)</code></td>
+          </tr>
+          <tr>
+            <td>2. 缩放</td>
+            <td>\( / \sqrt{d_k} \)</td>
+            <td>防止 d_k 大时内积太大, softmax 后梯度消失</td>
+            <td><code>/ math.sqrt(self.head_dim)</code></td>
+          </tr>
+          <tr>
+            <td>3. 掩码</td>
+            <td>(因果掩码)</td>
+            <td>位置 i 不能看到位置 j&gt;i 的内容 (LM 必须如此)</td>
+            <td><code>+ torch.triu(..., diagonal=1) * -inf</code></td>
+          </tr>
+          <tr>
+            <td>4. softmax</td>
+            <td>\( \text{softmax}(\cdot) \)</td>
+            <td>把相似度归一成"注意力权重", 每行 sum = 1</td>
+            <td><code>F.softmax(scores, dim=-1)</code></td>
+          </tr>
+          <tr>
+            <td>5. 加权求 V</td>
+            <td>\( \cdot V \)</td>
+            <td>按权重把 V 加起来 = "把相关书的内容综合起来"</td>
+            <td><code>scores @ xv</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4>④ 实战 trace: <code>"北京是中国的首都"</code> 完整 K/Q/V 计算</h4>
+
+      <p>用 minimind 默认配置: <code>hidden_size=512, num_attention_heads=8, num_key_value_heads=2, head_dim=64</code>。
+        输入字符串 → tokenizer → 假设得到 7 个 token (按 1 字 1 token 计算)。</p>
+
+      <pre class="tree"><code><span class="tree-key">输入序列</span>: ['北', '京', '是', '中', '国', '的', '首', '都']  (B=1, L=8)
+              ↓ Embedding
+<span class="tree-key">hidden state x</span>: shape <code>(1, 8, 512)</code>   ← 8 个 token, 每个 512 维向量
+
+================== 进入 Attention 模块 ==================
+
+<span class="tree-key">Step 1: 三个线性投影</span>
+   xq = q_proj(x)   shape <code>(1, 8, 512)</code>      ← Q (8 头 × 64 维 = 512)
+   xk = k_proj(x)   shape <code>(1, 8, 128)</code>      ← K (2 头 × 64 维 = 128, GQA 头少)
+   xv = v_proj(x)   shape <code>(1, 8, 128)</code>      ← V (2 头 × 64 维 = 128)
+
+<span class="tree-key">Step 2: reshape 成多头</span>
+   xq.view(1, 8, <strong>8</strong>, 64)   shape <code>(1, 8, 8, 64)</code>   ← (B, L, 头, dim)
+   xk.view(1, 8, <strong>2</strong>, 64)   shape <code>(1, 8, 2, 64)</code>
+   xv.view(1, 8, <strong>2</strong>, 64)   shape <code>(1, 8, 2, 64)</code>
+
+<span class="tree-key">Step 3: 应用 RoPE 注入位置信息</span> (xv 不变, 只旋转 Q 和 K)
+   apply_rotary_pos_emb(xq, xk, cos, sin)
+   # 位置 0 旋转角度 0, 位置 1 旋转角度 θ, 位置 2 旋转角度 2θ ...
+
+<span class="tree-key">Step 4: GQA 复制 KV (2 头 → 8 头, 复制 4 次)</span>
+   xk = repeat_kv(xk, 4)   shape <code>(1, 8, 8, 64)</code>   ← 每个 KV 头被 4 个 Q 头共享
+   xv = repeat_kv(xv, 4)   shape <code>(1, 8, 8, 64)</code>
+
+<span class="tree-key">Step 5: 转置成 (B, 头, L, dim)</span>
+   xq.transpose(1,2)   shape <code>(1, 8, 8, 64)</code>   ← (B, head, seq, dim)
+   xk.transpose(1,2)   shape <code>(1, 8, 8, 64)</code>
+   xv.transpose(1,2)   shape <code>(1, 8, 8, 64)</code>
+
+<span class="tree-key">Step 6: 算注意力分数 Q @ K^T</span>
+   scores = xq @ xk.transpose(-2, -1)
+   shape <code>(1, 8, 8, 8)</code>   ← (B, 头, query 位置, key 位置)
+   # scores[0, h, i, j] = 第 h 个头里, 位置 i 对位置 j 的"兴趣度"
+
+<span class="tree-key">Step 7: 缩放 + 因果掩码</span>
+   scores = scores / sqrt(64) = scores / 8   ← d_k = 64
+   scores = scores + triu(-inf, diagonal=1)   ← 上三角设为 -∞
+   # 例: 位置 2 ('是') 看不到位置 3-7
+
+<span class="tree-key">Step 8: softmax 归一</span>
+   attn = softmax(scores, dim=-1)   shape <code>(1, 8, 8, 8)</code>
+   # 每行 (固定 i) sum = 1, 表示 "位置 i 关注每个位置的权重"
+
+<span class="tree-key">Step 9: 加权求 V</span>
+   output = attn @ xv   shape <code>(1, 8, 8, 64)</code>
+   # output[0, h, i, :] = Σ_j attn[h, i, j] × xv[h, j, :]
+
+<span class="tree-key">Step 10: 合并多头 + 输出投影</span>
+   output.transpose(1, 2)   shape <code>(1, 8, 8, 64)</code>
+   .reshape(1, 8, 512)      shape <code>(1, 8, 512)</code>
+   output = o_proj(output)  shape <code>(1, 8, 512)</code>   ← 回到 hidden_size
+
+================== 结束 Attention ==================</code></pre>
+
+      <h4>⑤ 真实数字: "京" 这个 token 的注意力矩阵长什么样</h4>
+
+      <p>训练好的模型, 在某个 head 中, "京" (位置 1) 的 attention 行 (8 列, 因为序列长度 8) 可能长这样:</p>
+
+      <table class="data-table">
+        <thead>
+          <tr><th>查询位置</th><th>北 (0)</th><th>京 (1, 自己)</th><th>是 (2)</th><th>中 (3)</th><th>国 (4)</th><th>的 (5)</th><th>首 (6)</th><th>都 (7)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>京 → ?</strong></td>
+            <td style="background:rgba(99,102,241,.45)"><strong>0.62</strong></td>
+            <td style="background:rgba(99,102,241,.2)">0.25</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+            <td style="background:rgba(99,102,241,.05);opacity:.4">—</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <ul class="bullets">
+        <li>"京" 最关注前面的"北" (62% 权重) — 因为它构成"北京"这个词</li>
+        <li>少量关注自己 (25%) — 自我引用是常见模式</li>
+        <li>位置 2-7 因果掩码屏蔽, 完全看不到 (灰色 "—")</li>
+      </ul>
+
+      <p>下面是不同 head 在同一行上的对比 (训练后涌现的"分工"):</p>
+
+      <table class="data-table">
+        <thead>
+          <tr><th>Head</th><th>"京"主要关注谁?</th><th>这个 head 学到了什么?</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Head 0</td><td>"北" (0.62)</td><td>📖 局部组词 — 相邻 token 配对</td></tr>
+          <tr><td>Head 1</td><td>自己 (0.55)</td><td>🔁 自指 — 加强本位置语义</td></tr>
+          <tr><td>Head 2</td><td>"京"+"北"均匀</td><td>📐 词内平均 — 求"北京"整体表征</td></tr>
+          <tr><td>Head 3</td><td>句首 (位置 0)</td><td>🏷️ 主题锚定 — 抓主语</td></tr>
+          <tr><td>Head 4-7</td><td>各种分布</td><td>🎲 训练时自由发挥, 各学各的</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑥ minimind 源码完整对照 (model/model_minimind.py:150-216)</h4>
+
+      <pre><code class="language-python">class Attention(nn.Module):
+    def __init__(self, args):
+        super().__init__()
+        # ── 准备 GQA 头数 ──
+        self.num_key_value_heads = args.num_attention_heads if args.num_key_value_heads is None else args.num_key_value_heads
+        assert args.num_attention_heads % self.num_key_value_heads == 0
+        self.n_local_heads    = args.num_attention_heads          # Q 头数 = 8
+        self.n_local_kv_heads = self.num_key_value_heads          # KV 头数 = 2
+        self.n_rep            = self.n_local_heads // self.n_local_kv_heads   # 4
+        self.head_dim         = args.hidden_size // args.num_attention_heads  # 64
+
+        # ── W_Q / W_K / W_V / W_O 四个可学习矩阵 ──
+        self.q_proj = nn.Linear(args.hidden_size, args.num_attention_heads * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(args.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(args.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
+        self.o_proj = nn.Linear(args.num_attention_heads * self.head_dim, args.hidden_size, bias=False)
+        self.flash = hasattr(torch.nn.functional, 'scaled_dot_product_attention') and args.flash_attn
+
+    def forward(self, x, position_embeddings, past_key_value=None, use_cache=False, attention_mask=None):
+        bsz, seq_len, _ = x.shape
+
+        # ===== Step 1: 投影 Q/K/V =====
+        xq, xk, xv = self.q_proj(x), self.k_proj(x), self.v_proj(x)
+        # xq: (B, L, 512)   xk/xv: (B, L, 128)
+
+        # ===== Step 2: 切分多头 =====
+        xq = xq.view(bsz, seq_len, self.n_local_heads, self.head_dim)        # (B, L, 8, 64)
+        xk = xk.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)     # (B, L, 2, 64)
+        xv = xv.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)     # (B, L, 2, 64)
+
+        # ===== Step 3: 注入 RoPE 位置 =====
+        cos, sin = position_embeddings
+        xq, xk = apply_rotary_pos_emb(xq, xk, cos[:seq_len], sin[:seq_len])
+
+        # ===== KV-Cache 拼接 (推理时复用历史) =====
+        if past_key_value is not None:
+            xk = torch.cat([past_key_value[0], xk], dim=1)
+            xv = torch.cat([past_key_value[1], xv], dim=1)
+        past_kv = (xk, xv) if use_cache else None
+
+        # ===== Step 4 + 5: GQA 复制 + 转置 =====
+        xq, xk, xv = (
+            xq.transpose(1, 2),                       # (B, 8, L, 64)
+            repeat_kv(xk, self.n_rep).transpose(1, 2),  # (B, 8, L, 64) — KV 头复制 4 次
+            repeat_kv(xv, self.n_rep).transpose(1, 2)
+        )
+
+        # ===== Step 6-9: 核心 attention 计算 =====
+        if self.flash and seq_len > 1 and (attention_mask is None or torch.all(attention_mask == 1)):
+            # ✨ 快路径: Flash Attention 把 6-9 步融合到一个 kernel
+            output = F.scaled_dot_product_attention(xq, xk, xv, is_causal=True,
+                                                     dropout_p=self.dropout if self.training else 0.0)
+        else:
+            # 💡 慢路径: 显式实现, 教学用
+            scores = (xq @ xk.transpose(-2, -1)) / math.sqrt(self.head_dim)   # Step 6+7
+            scores = scores + torch.triu(                                      # 因果掩码
+                torch.full((seq_len, seq_len), float("-inf"), device=scores.device),
+                diagonal=1
+            ).unsqueeze(0).unsqueeze(0)
+            if attention_mask is not None:                                     # padding mask
+                extended_attention_mask = (1.0 - attention_mask.unsqueeze(1).unsqueeze(2)) * -1e9
+                scores = scores + extended_attention_mask
+            scores = F.softmax(scores.float(), dim=-1).type_as(xq)              # Step 8
+            scores = self.attn_dropout(scores)
+            output = scores @ xv                                                # Step 9
+
+        # ===== Step 10: 合并多头 + 输出投影 =====
+        output = output.transpose(1, 2).reshape(bsz, seq_len, -1)              # (B, L, 512)
+        output = self.resid_dropout(self.o_proj(output))                       # (B, L, 512)
+        return output, past_kv</code></pre>
+
+      <h4>⑦ 训练让 W_Q / W_K / W_V 学到什么？</h4>
+
+      <p>训练初期 (随机初始化), W_Q · x 出来的查询向量是噪声, attention 权重几乎均匀分布 = "看哪都没用"。
+        随着 loss 下降, 三个矩阵<strong>逐步学到</strong>:</p>
+
+      <table class="data-table">
+        <thead><tr><th>矩阵</th><th>训练初期</th><th>训练充分后</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>W_Q</code></td>
+            <td>随机投影</td>
+            <td>把 hidden state 投影成"我此处需要什么信息"的查询向量。<br>
+              例如"京"位置 → 查询向量 ≈ "找前面的'北'之类的搭档"</td>
+          </tr>
+          <tr>
+            <td><code>W_K</code></td>
+            <td>随机投影</td>
+            <td>把 hidden state 投影成"我能匹配什么样的查询"的标识向量。<br>
+              例如"北"位置 → K 向量 ≈ "我是地名前缀, 找我的会有'京/方/部'"</td>
+          </tr>
+          <tr>
+            <td><code>W_V</code></td>
+            <td>随机投影</td>
+            <td>把 hidden state 投影成"如果被找到, 我贡献的语义内容"。<br>
+              例如"北"被找到后 → V 向量带"地理方位词 + 中国常见前缀"信息</td>
+          </tr>
+          <tr>
+            <td><code>W_O</code></td>
+            <td>随机投影</td>
+            <td>把多头加权后的 V 综合, 投回 hidden_size, 作为该层 attention 输出</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p><strong>没有"监督信号告诉 Q 该是什么"</strong> — 只有最终 next-token loss 反传到这四个矩阵, 让它们涌现出有意义的模式。这就是"注意力是端到端学出来的"。</p>
+
+      <h4>⑧ "Multi-Head" 的精髓: 8 个头不是冗余而是分工</h4>
+
+      <p>论文里 d_model=512 切 8 个头, 每个头 head_dim=64。<strong>为什么不直接用一个 d=512 的大头?</strong></p>
+
+      <p>关键洞察 (Vaswani 2017 §3.2.2): <em>多头允许模型在不同的 representation subspace 同时关注不同信息</em>。
+        每个头有自己独立的 W_Q^h, W_K^h, W_V^h, 学到不同的"关注模式":</p>
+
+      <ul class="bullets">
+        <li>有些头学到<strong>短距离词配对</strong> (相邻 token 的语法关系)</li>
+        <li>有些头学到<strong>长距离指代</strong> (代词指向的名词)</li>
+        <li>有些头学到<strong>句法结构</strong> (主谓宾位置)</li>
+        <li>有些头学到<strong>语义聚类</strong> (同主题词互相关注)</li>
+      </ul>
+
+      <p>这是 BERT 论文里通过<em>注意力可视化</em>实证发现的现象 (Clark et al. 2019)。
+        训练时所有头平等启动, 训练后涌现专业化。</p>
+
+      <h4>⑨ 一图复盘: K/Q/V 信息流</h4>
+
+      <pre class="tree"><code>                hidden state x  (B, L, 512)
+                       │
+        ┌──────────────┼──────────────┐
+        │              │              │
+       W_Q            W_K            W_V
+   (学"我要找什么")  (学"我是什么")  (学"我能给什么")
+        │              │              │
+        ▼              ▼              ▼
+       xq             xk             xv
+   (B,L,8,64)     (B,L,2,64)     (B,L,2,64)     ← GQA, KV 头数少
+        │              │              │
+        │              ↓ repeat_kv ×4 │ repeat_kv ×4
+        │              ▼              ▼
+        │         (B,L,8,64)      (B,L,8,64)
+        │              │              │
+        └──────┐  ┌────┘              │
+               ▼  ▼                   │
+            xq @ xk^T                 │  ← 算相似度
+            (B, 8, L, L)              │
+               │                      │
+               ▼  / √64  + 因果掩码   │
+               │                      │
+            softmax                   │
+            attn (B, 8, L, L)         │
+               │                      │
+               └─────────┬────────────┘
+                         ▼  attn @ xv
+                  output (B, 8, L, 64)
+                         │
+                         ▼  transpose + reshape
+                  output (B, L, 512)
+                         │
+                         ▼  o_proj
+                  attention 模块输出 (B, L, 512)</code></pre>
+
+      <div class="callout note">
+        <strong>🎯 一句话总结 K/Q/V:</strong>
+        <ul class="bullets">
+          <li><strong>Q (Query)</strong>: "我此处需要什么信息" — 由 W_Q × hidden 得到, 训练学出来</li>
+          <li><strong>K (Key)</strong>: "我是什么, 谁该来找我" — 由 W_K × hidden 得到</li>
+          <li><strong>V (Value)</strong>: "我能贡献什么内容" — 由 W_V × hidden 得到</li>
+          <li>attention 权重 = softmax(Q·K^T / √d_k) — 衡量相关度</li>
+          <li>输出 = attention 权重 · V — 按相关度提取信息</li>
+          <li><strong>整个过程没有任何手工规则</strong>, W_Q/K/V 通过 backprop 自己学会"提问/标识/回应"</li>
+        </ul>
+      </div>
+
+      <h4>⑩ Flash Attention 是怎么把这套加速 5× 的？</h4>
+
+      <p>原论文公式数学上等价于 minimind 慢路径的 4 步: <code>Q @ K^T</code> → 缩放 → softmax → <code>@ V</code>。
+        但实现时, <code>Q @ K^T</code> 的中间结果是 (B, H, L, L), 当 L=4K 时这个矩阵是 16M 个元素, 单精度 64 MB!
+        反向传播要再算一遍, 显存翻倍。</p>
+
+      <p><strong>Flash Attention (Dao et al. 2022)</strong> 的关键洞察: <em>不需要把 (L, L) 矩阵完整物化在显存里</em>。
+        把 Q/K/V 切成小块 (tiles), 在 GPU SRAM 里增量算 softmax 和加权和, 显存从 O(L²) 降到 O(L)。
+        计算结果完全等价, 但:</p>
+
+      <ul class="bullets">
+        <li>训练 <strong>2-3×</strong> 加速 (L=2K), <strong>5-10×</strong> 加速 (L=8K+)</li>
+        <li>显存占用降到 1/N (N = tile 数)</li>
+        <li>调用方式: <code>F.scaled_dot_product_attention(q, k, v, is_causal=True)</code> — PyTorch 2.0+ 内置</li>
+      </ul>
+
+      <p>minimind 在 <code>self.flash = True</code> 时走这条快路径, 否则 fallback 到慢路径 (你能看到 6-9 步的显式计算)。
+        这就是为什么 minimind 同时保留两条路径 — <strong>快路径生产, 慢路径教学</strong>。</p>
+
+      <h3 id="arch-attention">3.5 GQA — 分组查询注意力</h3>
       <p>MiniMind 使用 <strong>Grouped-Query Attention</strong>：8 个 Query 头，但只有 2 个 KV 头。每个 KV 头被 4 个 Q 头共享，KV-Cache 显存减少 4×。</p>
 
       <div class="gqa-diagram">
@@ -814,7 +1214,7 @@ self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
         self.v_proj = nn.Linear(args.hidden_size, args.num_key_value_heads * self.head_dim, bias=False)
         self.o_proj = nn.Linear(args.num_attention_heads * self.head_dim, args.hidden_size, bias=False)</code></pre>
 
-      <h3 id="arch-mlp">3.5 SwiGLU FeedForward</h3>
+      <h3 id="arch-mlp">3.6 SwiGLU FeedForward</h3>
       <p>采用 LLaMA 风格的 SwiGLU，比传统 ReLU/GELU MLP 表达力更强：</p>
 
       <div class="formula">
@@ -835,7 +1235,7 @@ self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
     def forward(self, x):
         return self.dropout(self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x)))</code></pre>
 
-      <h3 id="arch-deep-dive">3.6 🔬 深度专题：一个 token 在 Transformer Block 里的完整旅程</h3>
+      <h3 id="arch-deep-dive">3.7 🔬 深度专题：一个 token 在 Transformer Block 里的完整旅程</h3>
       <p>前面分模块讲了 RMSNorm / RoPE / GQA / SwiGLU，现在把它们 <strong>串起来</strong>，用一个具体的输入跟踪整个 forward 过程。每一步都给出：</p>
       <ul class="bullets">
         <li><strong>理论</strong>（数学公式或直觉）</li>
@@ -1054,7 +1454,7 @@ loss</code></pre>
         </ul>
       </div>
 
-      <h3 id="arch-embedding-deep-dive">3.7 🔬 深度专题：从字符到向量 — Embedding 完全详解</h3>
+      <h3 id="arch-embedding-deep-dive">3.8 🔬 深度专题：从字符到向量 — Embedding 完全详解</h3>
 
       <p>"模型只能算数字"，那一句中文是怎么变成 512 维向量给模型用的？这一节把整个转换链路拆开，配你机器上 minimind tokenizer 的真实输出。</p>
 
@@ -1305,7 +1705,7 @@ next_id   shape: (1, 1)   值 = 某个 ∈ [0, 6400)</code></pre>
         </ul>
       </div>
 
-      <h3 id="arch-dim-guide">3.8 🔬 深度专题：模型维度参数完全指南（dim 是怎么定的？）</h3>
+      <h3 id="arch-dim-guide">3.9 🔬 深度专题：模型维度参数完全指南（dim 是怎么定的？）</h3>
 
       <p>你会在 minimind / LLaMA / Qwen 的代码里看到一堆名字带 "dim" 或 "size" 的参数：<code>hidden_size</code>、
         <code>head_dim</code>、<code>intermediate_size</code>、<code>num_attention_heads</code>、
