@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initLab();           // 实时实验台（连 Flask 后端，离线降级）
   initE2E();           // 端到端 E2E 交互演示
   initVocab();         // §17.3 词表浏览器
+  initAttnTrace();     // §17.5 注意力实时追踪
 });
 
 /* ---------- KaTeX 渲染 ---------- */
@@ -2884,5 +2885,312 @@ async function vocabLoadSimilar(tokenId) {
   } catch (e) {
     el.innerHTML = '<em style="color:var(--bad)">❌ ' + escapeHtml(e.message) + '</em>';
   }
+}
+
+
+/* =========================================================================
+ *  §17.5 注意力实时追踪
+ * ========================================================================= */
+
+function initAttnTrace() {
+  const runBtn = document.getElementById('traceRun');
+  if (!runBtn) return;
+  runBtn.addEventListener('click', traceRun);
+  document.getElementById('traceInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); traceRun(); }
+  });
+  document.querySelectorAll('.trace-preset').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('traceInput').value = b.getAttribute('data-text');
+    });
+  });
+}
+
+async function traceRun() {
+  const input = document.getElementById('traceInput');
+  const mode = document.getElementById('traceMode').value;
+  const result = document.getElementById('traceResult');
+  const status = document.getElementById('traceStatus');
+  const text = input.value.trim();
+  if (!text) { alert('请输入文本'); return; }
+
+  const online = await vocabEnsureBackend();
+  if (!online) {
+    result.innerHTML = '<div class="trace-empty">🟡 后端离线。这个工具需要真实模型 forward, 无法离线模拟。<br>启动后端: <code>cd learning &amp;&amp; .\\start.ps1</code></div>';
+    return;
+  }
+
+  status.textContent = '⏳ 正在跑 forward...';
+  result.innerHTML = '<div class="trace-empty">⏳ 跑 forward 中...</div>';
+
+  try {
+    const r = await fetch(LAB.apiBase + '/api/attention_trace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, mode, max_tokens: 12 })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      result.innerHTML = `<div class="trace-empty" style="color:var(--bad)">❌ ${escapeHtml(j.error || '')}</div>`;
+      status.textContent = '';
+      return;
+    }
+    renderTrace(j, result);
+    status.textContent = `✅ ${j.mode === 'inference' ? '推理' : '训练'} forward 完成 · ${j.layers.length} 层 · ${j.tokens.length} tokens`;
+  } catch (e) {
+    result.innerHTML = `<div class="trace-empty" style="color:var(--bad)">❌ ${escapeHtml(e.message)}</div>`;
+    status.textContent = '';
+  }
+}
+
+function renderTrace(data, container) {
+  const { mode, tokens, layers, top_predictions, final_hidden_norm, loss, targets } = data;
+
+  // 准备 token 列表用于显示 attention 矩阵的行列标签
+  const tokLabels = tokens.map(t => t.tok);
+  const L = tokens.length;
+
+  let html = '';
+
+  // ───── Header: 输入 + 模式 ─────
+  html += `<div class="trace-header">`;
+  html += `<div class="trace-header-mode">${mode === 'inference' ? '🔮 推理模式' : '🎓 训练模式'}</div>`;
+  if (mode === 'training' && loss !== undefined) {
+    html += `<div class="trace-loss-badge">Loss = <strong>${loss.toFixed(4)}</strong></div>`;
+  }
+  html += `</div>`;
+
+  // ───── Step 1: Tokenization ─────
+  html += `<div class="trace-step-card">`;
+  html += `<div class="trace-step-title">📦 Step 1 · Tokenization</div>`;
+  html += `<div class="trace-tokens">`;
+  tokens.forEach((t, i) => {
+    html += `<div class="trace-tok"><span class="trace-tok-text">${escapeHtml(t.tok)}</span><span class="trace-tok-id">id=${t.id}</span><span class="trace-tok-pos">pos ${i}</span></div>`;
+  });
+  html += `</div>`;
+  if (mode === 'training' && targets) {
+    html += `<div style="margin-top:8px;font-size:12px;color:var(--text-dim)">训练标签 Y (= 输入错位 1):</div>`;
+    html += `<div class="trace-tokens">`;
+    targets.forEach((t, i) => {
+      html += `<div class="trace-tok" style="background:rgba(20,184,166,.1);border-color:var(--grad-3)"><span class="trace-tok-text">${escapeHtml(t.tok)}</span><span class="trace-tok-id">id=${t.id}</span><span class="trace-tok-pos">pos ${i}</span></div>`;
+    });
+    html += `</div>`;
+  }
+  html += `</div>`;
+
+  // ───── Step 2-N: Per Layer ─────
+  // 找 max norms for normalization in display
+  const allNorms = [];
+  layers.forEach(layer => {
+    allNorms.push(layer.hidden_in_norm, layer.hidden_after_attn_norm, layer.hidden_out_norm);
+    allNorms.push(layer.q_norm, layer.k_norm, layer.v_norm);
+  });
+  const maxNorm = Math.max(...allNorms);
+
+  layers.forEach((layer, idx) => {
+    const expanded = idx === 0 || idx === layers.length - 1;   // 默认展开第 1 层 + 最后一层
+    html += renderLayerCard(layer, idx, tokLabels, maxNorm, expanded, mode);
+  });
+
+  // ───── Final: Output ─────
+  html += `<div class="trace-step-card trace-final">`;
+  html += `<div class="trace-step-title">🎯 Final · 最终输出</div>`;
+  if (final_hidden_norm !== undefined) {
+    html += `<div class="trace-final-norm">最终 hidden 范数 (norm之后): <strong>${final_hidden_norm.toFixed(3)}</strong></div>`;
+  }
+  html += `<div style="margin:8px 0 6px;font-size:13px"><strong>📊 LM Head 输出 Top-8 预测 (序列最后位置的下一 token):</strong></div>`;
+  html += `<div class="trace-preds">`;
+  top_predictions.forEach(p => {
+    const pct = (p.prob * 100).toFixed(1);
+    html += `
+      <div class="trace-pred-row">
+        <div class="trace-pred-tok"><code>${escapeHtml(p.tok)}</code> <small>id=${p.id}</small></div>
+        <div class="trace-pred-bar">
+          <div class="trace-pred-fill" style="width:${Math.max(p.prob * 100, 2)}%"></div>
+          <span class="trace-pred-pct">${pct}% · logit ${p.logit !== undefined ? p.logit.toFixed(2) : '?'}</span>
+        </div>
+      </div>
+    `;
+  });
+  html += `</div>`;
+  html += `</div>`;
+
+  // 教学注释
+  html += `
+    <div class="callout" style="margin-top:14px">
+      <strong>🧠 怎么看这些数字:</strong>
+      <ul class="bullets">
+        <li><strong>hidden 范数</strong>: 层间逐步增长 = 信息累积; 增长过快 (>3×) 说明残差炸了</li>
+        <li><strong>Q/K/V 范数</strong>: 训练初期接近, 充分训练后 K 通常 &lt; Q (key 学得更"标签化")</li>
+        <li><strong>attention 矩阵</strong>: 下三角颜色深 = 模型在那位置"看了"前面的 token; 全均匀 = 模型还没学到关注模式</li>
+        <li><strong>FFN delta</strong>: 较大说明 FFN 在这层做了重要变换; 接近 0 说明这层"摸鱼"</li>
+        ${mode === 'training' ? '<li><strong>grad_norms</strong>: 每个矩阵收到的梯度大小; 越大表示 backprop 让它"学得越多"</li>' : ''}
+      </ul>
+    </div>
+  `;
+
+  container.innerHTML = html;
+
+  // 绑定折叠/展开
+  container.querySelectorAll('.trace-layer-card').forEach(card => {
+    const header = card.querySelector('.trace-layer-header');
+    header.addEventListener('click', () => card.classList.toggle('collapsed'));
+  });
+
+  // 绑定 per-head 切换
+  container.querySelectorAll('.trace-head-tab').forEach((tab, _idx) => {
+    if (_idx === 0) tab.classList.add('active');
+    tab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const layerIdx = +tab.getAttribute('data-layer');
+      const headIdx = +tab.getAttribute('data-head');
+      const layer = data.layers[layerIdx];
+      if (!layer || !layer.attn_per_head) return;
+      // 更新激活状态
+      const tabs = tab.parentElement.querySelectorAll('.trace-head-tab');
+      tabs.forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      // 重渲染该层的 grid
+      const grid = document.getElementById('trace-perhead-' + layerIdx);
+      if (grid) grid.innerHTML = renderAttnHeatmap(layer.attn_per_head[headIdx], tokLabels, 'per-head');
+    });
+  });
+}
+
+function renderLayerCard(layer, idx, tokLabels, maxNorm, expanded, mode) {
+  const collapsedCls = expanded ? '' : 'collapsed';
+  let html = `<div class="trace-layer-card ${collapsedCls}">`;
+
+  // 摘要 header (永远可见)
+  html += `<div class="trace-layer-header">`;
+  html += `<div class="trace-layer-title">🏗️ Block ${idx}</div>`;
+  html += `<div class="trace-layer-summary">`;
+  html += `hidden ${layer.hidden_in_norm.toFixed(2)} → <strong>${layer.hidden_out_norm.toFixed(2)}</strong>`;
+  html += ` · Δattn=${layer.attn_delta_norm.toFixed(2)} · Δffn=${layer.ffn_delta_norm.toFixed(2)}`;
+  html += `</div>`;
+  html += `<div class="trace-layer-arrow">▼</div>`;
+  html += `</div>`;
+
+  // 详细内容 (可折叠)
+  html += `<div class="trace-layer-body">`;
+
+  // 1. Q/K/V 投影
+  html += `<div class="trace-section-title">① Q / K / V 投影 (从 hidden state 算出三个矩阵)</div>`;
+  html += `<div class="trace-qkv">`;
+  ['q', 'k', 'v'].forEach(k => {
+    const v = layer[k + '_norm'];
+    const pct = Math.min(100, v / Math.max(maxNorm, 0.01) * 100);
+    const colors = { q: 'var(--grad-1)', k: 'var(--grad-2)', v: 'var(--grad-3)' };
+    html += `
+      <div class="trace-qkv-row">
+        <span class="trace-qkv-label">${k.toUpperCase()} 范数</span>
+        <div class="trace-qkv-bar">
+          <div class="trace-qkv-fill" style="width:${pct}%;background:${colors[k]}"></div>
+          <span class="trace-qkv-val">${v.toFixed(2)}</span>
+        </div>
+      </div>
+    `;
+  });
+  html += `</div>`;
+
+  // 2. Attention 矩阵
+  html += `<div class="trace-section-title">② Attention 权重矩阵 (8 头平均, 下三角因果)</div>`;
+  html += renderAttnHeatmap(layer.attn_avg, tokLabels);
+
+  // 3. Per-head 切换
+  if (layer.attn_per_head && layer.attn_per_head.length > 0) {
+    html += `<div class="trace-section-title">③ 各 head 的关注模式 (8 个头如何分工)</div>`;
+    html += `<div class="trace-per-head-tabs">`;
+    layer.attn_per_head.forEach((_, h) => {
+      html += `<button class="trace-head-tab" data-layer="${idx}" data-head="${h}">Head ${h}</button>`;
+    });
+    html += `</div>`;
+    html += `<div class="trace-per-head-grid" id="trace-perhead-${idx}">`;
+    // 默认展示 head 0
+    html += renderAttnHeatmap(layer.attn_per_head[0], tokLabels, 'per-head');
+    html += `</div>`;
+  }
+
+  // 4. Residual 流程
+  html += `<div class="trace-section-title">④ 残差累加 (hidden 在层内被改写两次)</div>`;
+  html += `
+    <div class="trace-residual">
+      <div class="trace-res-step">
+        <span class="trace-res-label">入口</span>
+        <code>norm = ${layer.hidden_in_norm.toFixed(3)}</code>
+      </div>
+      <div class="trace-res-arrow">+ Attention(${layer.attn_delta_norm.toFixed(3)}) ↓</div>
+      <div class="trace-res-step">
+        <span class="trace-res-label">中间 (Attn 后)</span>
+        <code>norm = ${layer.hidden_after_attn_norm.toFixed(3)}</code>
+        <span class="trace-res-delta">+${(layer.hidden_after_attn_norm - layer.hidden_in_norm).toFixed(3)}</span>
+      </div>
+      <div class="trace-res-arrow">+ FFN(${layer.ffn_delta_norm.toFixed(3)}) ↓</div>
+      <div class="trace-res-step">
+        <span class="trace-res-label">出口</span>
+        <code>norm = ${layer.hidden_out_norm.toFixed(3)}</code>
+        <span class="trace-res-delta">+${(layer.hidden_out_norm - layer.hidden_after_attn_norm).toFixed(3)}</span>
+      </div>
+    </div>
+  `;
+
+  // 5. 训练模式: grad norms
+  if (mode === 'training' && layer.grad_norms) {
+    html += `<div class="trace-section-title">⑤ 该层各矩阵收到的梯度 (这层学到了多少)</div>`;
+    html += `<div class="trace-grad-grid">`;
+    Object.entries(layer.grad_norms).forEach(([name, g]) => {
+      html += `<div class="trace-grad-cell"><div class="trace-grad-name">${name}</div><div class="trace-grad-val">${g.toExponential(2)}</div></div>`;
+    });
+    html += `</div>`;
+  }
+
+  // 6. hidden 预览
+  html += `<div class="trace-section-title">⑥ hidden state 前 8 维数值 (序列最后位置)</div>`;
+  html += `<div class="trace-vec-row">`;
+  html += `<span class="trace-vec-label">入口</span>`;
+  layer.hidden_in_preview.forEach(v => {
+    const intensity = Math.min(Math.abs(v) * 4, 1);
+    html += `<span class="trace-vec-cell" style="background:rgba(99,102,241,${intensity})">${v >= 0 ? '+' : ''}${v.toFixed(3)}</span>`;
+  });
+  html += `</div>`;
+  html += `<div class="trace-vec-row">`;
+  html += `<span class="trace-vec-label">出口</span>`;
+  layer.hidden_out_preview.forEach(v => {
+    const intensity = Math.min(Math.abs(v) * 4, 1);
+    html += `<span class="trace-vec-cell" style="background:rgba(20,184,166,${intensity})">${v >= 0 ? '+' : ''}${v.toFixed(3)}</span>`;
+  });
+  html += `</div>`;
+
+  html += `</div></div>`;
+
+  return html;
+}
+
+function renderAttnHeatmap(matrix, tokLabels, cls = '') {
+  if (!matrix || !Array.isArray(matrix)) return '';
+  const L = matrix.length;
+  let html = `<div class="trace-attn-grid ${cls}" style="grid-template-columns: 40px repeat(${L}, 1fr)">`;
+  // header
+  html += `<div></div>`;
+  tokLabels.forEach((t, j) => {
+    html += `<div class="trace-attn-th" title="position ${j}">${escapeHtml(t)}</div>`;
+  });
+  // rows
+  matrix.forEach((row, i) => {
+    html += `<div class="trace-attn-rl">${escapeHtml(tokLabels[i] || '?')}</div>`;
+    row.forEach((val, j) => {
+      if (j > i) {
+        html += `<div class="trace-attn-cell masked">—</div>`;
+      } else {
+        const intensity = Math.min(val, 1);
+        const display = val > 0.05 ? val.toFixed(2) : '';
+        const bg = `rgba(99,102,241,${0.05 + intensity * 0.85})`;
+        const txt = intensity > 0.5 ? 'white' : 'var(--text)';
+        html += `<div class="trace-attn-cell" style="background:${bg};color:${txt}" title="${tokLabels[i]} → ${tokLabels[j]}: ${(val*100).toFixed(1)}%">${display}</div>`;
+      }
+    });
+  });
+  html += `</div>`;
+  return html;
 }
 

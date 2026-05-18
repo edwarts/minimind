@@ -107,6 +107,7 @@
           <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a></li>
           <li><a href="#single-gpu-9b">🧮 17.4.12 单卡训 9B 要多久</a></li>
           <li><a href="#minimind-9b-from-scratch">🛠️ 17.4.13 用 minimind 代码训 9B</a></li>
+          <li><a href="#attn-trace">🎬 17.5 注意力实时追踪</a></li>
         </ul>
       </li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
@@ -5830,6 +5831,46 @@ python train_pretrain.py `
         💡 训完 3B 之后, 你会真正理解 9B 的工程挑战在哪里 —— 不是模型代码 (architecture is solved problem),
         而是数据 / 优化器 / 通信 / 评测的 4 层叠加复杂度。
       </p>
+
+      <h3 id="attn-trace">17.5 🎬 注意力实时追踪 — 看 hidden state 一层层"被改写"</h3>
+
+      <p>这个工具把 minimind 跑一次真实 forward 时, <strong>8 层 Transformer 每层的 K/Q/V / attention 矩阵 / hidden state 范数</strong> 全部抓出来。
+        输入任意文本, 单步追踪它从字符到 logits 的完整旅程, 看 hidden state 在每层<em>真实改写了多少</em>。</p>
+
+      <p>对应 §3.4 注意力机制完全理解 — 那里讲理论, 这里看真实数字。</p>
+
+      <div class="callout note">
+        <strong>使用前提:</strong> 启动后端 <code>server.py</code> 并到 §14.5.2 加载一个权重 (推荐 <code>full_sft_512</code>)。
+        没加载模型时本面板会提示。
+      </div>
+
+      <div class="e2e-card">
+        <div class="trace-input-row">
+          <label style="flex:1">
+            <strong>输入文本</strong>
+            <input type="text" id="traceInput" value="中国的首都是北京"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <label>
+            <strong>模式</strong>
+            <select id="traceMode" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px">
+              <option value="inference">🔮 推理 (看 hidden 如何生成预测)</option>
+              <option value="training">🎓 训练 (额外看 loss + 梯度)</option>
+            </select>
+          </label>
+          <button id="traceRun" class="primary-btn" style="margin-top:18px">▶ 跑一次真实 forward</button>
+        </div>
+        <div class="trace-presets" style="margin-top:8px">
+          <span style="font-size:12px;color:var(--text-dim)">快捷输入:</span>
+          <button class="trace-preset" data-text="中国的首都是北京">中国/北京</button>
+          <button class="trace-preset" data-text="你好">你好</button>
+          <button class="trace-preset" data-text="1 加 1 等于">数学</button>
+          <button class="trace-preset" data-text="苹果公司由乔布斯">实体</button>
+        </div>
+        <div id="traceStatus" style="margin-top:10px;font-size:12px;color:var(--text-dim)"></div>
+      </div>
+
+      <div id="traceResult" class="trace-result"></div>
     </section>
 
     <!-- ============== Section 18: 术语表 ============== -->

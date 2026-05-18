@@ -686,6 +686,264 @@ def train_stream():
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.route("/api/attention_trace", methods=["POST"])
+def attention_trace():
+    """逐层追踪 attention 内部状态 (供 §17.5 实时追踪面板使用).
+
+    输入:
+      text     str   要追踪的文本
+      mode     str   "inference" (默认) | "training"
+      max_tokens int  截断到多少 token (默认 12, 防止 attention 矩阵过大)
+      target_text str (仅 training mode) 用作标签的文本
+
+    返回每层:
+      - hidden state norm (前/中/后)
+      - Q/K/V projection norms
+      - attention 矩阵 (avg over heads + top-2 head)
+      - FFN delta norm
+    最终:
+      - top-K 预测 token + 概率
+      - (training) loss + per-layer grad norms
+    """
+    body = request.get_json(force=True)
+    text = (body.get("text") or "").strip()
+    mode = body.get("mode", "inference")
+    max_tokens = int(body.get("max_tokens", 12))
+    target_text = (body.get("target_text") or text).strip()
+
+    if APP_STATE["model"] is None:
+        return jsonify({"ok": False,
+                        "error": "未加载模型. 请先到 §14.5.2 加载一个权重."}), 400
+    if not text:
+        return jsonify({"ok": False, "error": "输入为空"}), 400
+
+    try:
+        import math
+        from model.model_minimind import apply_rotary_pos_emb, repeat_kv
+
+        model = APP_STATE["model"]
+        tokenizer = APP_STATE["tokenizer"]
+        device = APP_STATE["device"]
+
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(ids) == 0:
+            return jsonify({"ok": False, "error": "tokenizer 返回空"}), 400
+        if len(ids) > max_tokens:
+            ids = ids[:max_tokens]
+        input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+        seq_len = len(ids)
+
+        tokens_meta = []
+        for tid in ids:
+            tokens_meta.append({
+                "id": int(tid),
+                "tok": tokenizer.decode([int(tid)], skip_special_tokens=False),
+            })
+
+        # ───────── Inference: 走真实 forward 但逐层捕获 ─────────
+        if mode == "inference":
+            with torch.no_grad():
+                layers_data = _run_traced_forward(
+                    model, input_ids, seq_len, apply_rotary_pos_emb, repeat_kv, math
+                )
+                # 最终 hidden + logits
+                hidden = layers_data["_final_hidden"]
+                final_hidden_norm = float(hidden.norm(dim=-1).mean().item())
+                logits = model.lm_head(model.model.norm(hidden))
+                # 取最后位置, top-8
+                last_logits = logits[0, -1, :].float()
+                last_probs = torch.softmax(last_logits, dim=-1)
+                topv, topi = torch.topk(last_probs, 8)
+                top_preds = []
+                for v, i in zip(topv.tolist(), topi.tolist()):
+                    top_preds.append({
+                        "id": int(i),
+                        "tok": tokenizer.decode([int(i)], skip_special_tokens=False),
+                        "prob": float(v),
+                        "logit": float(last_logits[i].item()),
+                    })
+            return jsonify({
+                "ok": True, "mode": "inference", "input_text": text,
+                "tokens": tokens_meta, "layers": layers_data["layers"],
+                "final_hidden_norm": final_hidden_norm,
+                "top_predictions": top_preds,
+            })
+
+        # ───────── Training: 一次 forward + backward, 捕获 grad ─────────
+        elif mode == "training":
+            # 目标: 用 Y = ids[1:] 作为下一 token 标签
+            if seq_len < 2:
+                return jsonify({"ok": False, "error": "训练模式至少需要 2 个 token"}), 400
+            x_ids = input_ids[:, :-1]
+            y_ids = input_ids[:, 1:]
+            xseq = x_ids.shape[1]
+
+            # 必须打开梯度
+            model.train()
+            try:
+                layers_data = _run_traced_forward(
+                    model, x_ids, xseq, apply_rotary_pos_emb, repeat_kv, math
+                )
+                hidden = layers_data["_final_hidden"]
+                logits = model.lm_head(model.model.norm(hidden))
+                loss_fct = torch.nn.CrossEntropyLoss()
+                loss = loss_fct(logits.reshape(-1, logits.size(-1)), y_ids.reshape(-1))
+
+                # 反向 (会污染权重 grad 但不 step, 所以模型不会变)
+                model.zero_grad()
+                loss.backward()
+
+                # 捕获每层的 grad norms
+                for i, block in enumerate(model.model.layers):
+                    grad_norms = {}
+                    for name, mod in [("q_proj", block.self_attn.q_proj),
+                                       ("k_proj", block.self_attn.k_proj),
+                                       ("v_proj", block.self_attn.v_proj),
+                                       ("o_proj", block.self_attn.o_proj)]:
+                        g = mod.weight.grad
+                        grad_norms[name] = float(g.norm().item()) if g is not None else 0.0
+                    layers_data["layers"][i]["grad_norms"] = grad_norms
+
+                # top-K 预测 (训练模式也想看)
+                last_logits = logits[0, -1, :].detach().float()
+                last_probs = torch.softmax(last_logits, dim=-1)
+                topv, topi = torch.topk(last_probs, 5)
+                top_preds = []
+                for v, i in zip(topv.tolist(), topi.tolist()):
+                    top_preds.append({
+                        "id": int(i),
+                        "tok": tokenizer.decode([int(i)], skip_special_tokens=False),
+                        "prob": float(v),
+                    })
+
+                # 标签序列
+                target_meta = []
+                for tid in y_ids[0].tolist():
+                    target_meta.append({
+                        "id": int(tid),
+                        "tok": tokenizer.decode([int(tid)], skip_special_tokens=False),
+                    })
+
+                # 清掉 grad 防泄漏
+                model.zero_grad()
+            finally:
+                model.eval()
+
+            return jsonify({
+                "ok": True, "mode": "training", "input_text": text,
+                "tokens": tokens_meta[:-1],  # X
+                "targets": target_meta,       # Y
+                "layers": layers_data["layers"],
+                "loss": float(loss.item()),
+                "top_predictions": top_preds,
+            })
+
+        else:
+            return jsonify({"ok": False, "error": f"未知 mode: {mode}"}), 400
+
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[/api/attention_trace] {e}\n{tb}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e), "trace": tb}), 500
+
+
+def _run_traced_forward(model, input_ids, seq_len, apply_rotary_pos_emb, repeat_kv, math_mod):
+    """手工跑一遍 forward, 捕获每层中间数据. 返回 dict {layers, _final_hidden}."""
+    embed = model.model.embed_tokens
+    layers = model.model.layers
+    final_norm = model.model.norm
+    cos_full = model.model.freqs_cos
+    sin_full = model.model.freqs_sin
+
+    hidden = embed(input_ids)
+    if hidden.dtype != torch.float32:
+        # 保持 float 计算以便观察, 避免 bfloat16 精度问题
+        pass
+
+    cos = cos_full[:seq_len]
+    sin = sin_full[:seq_len]
+
+    layers_data = []
+
+    for layer_idx, block in enumerate(layers):
+        attn = block.self_attn
+        in_norm = float(hidden.norm(dim=-1).mean().item())
+        in_preview = hidden[0, -1, :8].detach().float().cpu().tolist()
+
+        # ───── Attention 子层 ─────
+        normed = block.input_layernorm(hidden)
+        xq = attn.q_proj(normed)
+        xk = attn.k_proj(normed)
+        xv = attn.v_proj(normed)
+        q_norm = float(xq.norm().item())
+        k_norm = float(xk.norm().item())
+        v_norm = float(xv.norm().item())
+
+        bsz = 1
+        head_dim = attn.head_dim
+        xq = xq.view(bsz, seq_len, attn.n_local_heads, head_dim)
+        xk = xk.view(bsz, seq_len, attn.n_local_kv_heads, head_dim)
+        xv = xv.view(bsz, seq_len, attn.n_local_kv_heads, head_dim)
+
+        xq, xk = apply_rotary_pos_emb(xq, xk, cos, sin)
+
+        xq = xq.transpose(1, 2)
+        xk = repeat_kv(xk, attn.n_rep).transpose(1, 2)
+        xv = repeat_kv(xv, attn.n_rep).transpose(1, 2)
+
+        scores = (xq @ xk.transpose(-2, -1)) / math_mod.sqrt(head_dim)
+        # 因果掩码
+        mask = torch.triu(
+            torch.full((seq_len, seq_len), float("-inf"), device=scores.device),
+            diagonal=1
+        ).unsqueeze(0).unsqueeze(0)
+        scores = scores + mask
+        attn_weights = torch.softmax(scores.float(), dim=-1).type_as(xq)
+        # shape: (1, H, L, L)
+
+        # 平均 attention 矩阵 (over heads)
+        attn_avg = attn_weights[0].mean(dim=0).detach().float().cpu().tolist()
+        # 每头第 i 行的 max 位置, 用于"专精化"展示
+        per_head_top = []
+        H = attn_weights.shape[1]
+        for h in range(min(H, 8)):
+            head_mat = attn_weights[0, h].detach().float().cpu().tolist()
+            per_head_top.append(head_mat)
+
+        attn_out = (attn_weights @ xv).transpose(1, 2).reshape(bsz, seq_len, -1)
+        attn_out = attn.o_proj(attn_out)
+        attn_delta = float(attn_out.norm(dim=-1).mean().item())
+
+        hidden = hidden + attn_out
+        mid_norm = float(hidden.norm(dim=-1).mean().item())
+
+        # ───── FFN 子层 ─────
+        ffn_in = block.post_attention_layernorm(hidden)
+        ffn_out = block.mlp(ffn_in)
+        ffn_delta = float(ffn_out.norm(dim=-1).mean().item())
+        hidden = hidden + ffn_out
+
+        out_norm = float(hidden.norm(dim=-1).mean().item())
+        out_preview = hidden[0, -1, :8].detach().float().cpu().tolist()
+
+        layers_data.append({
+            "layer": layer_idx,
+            "hidden_in_norm": in_norm,
+            "hidden_in_preview": in_preview,
+            "q_norm": q_norm, "k_norm": k_norm, "v_norm": v_norm,
+            "attn_avg": attn_avg,
+            "attn_per_head": per_head_top,
+            "attn_delta_norm": attn_delta,
+            "hidden_after_attn_norm": mid_norm,
+            "ffn_delta_norm": ffn_delta,
+            "hidden_out_norm": out_norm,
+            "hidden_out_preview": out_preview,
+        })
+
+    return {"layers": layers_data, "_final_hidden": hidden}
+
+
 @app.route("/api/finance/build", methods=["POST"])
 def finance_build():
     """调用 finance_dataset_builder.py 构建金融微调数据集。"""
