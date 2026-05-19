@@ -52,6 +52,7 @@
           <li><a href="#arch-rmsnorm">3.2 RMSNorm</a></li>
           <li><a href="#arch-rope">3.3 RoPE 旋转位置编码</a></li>
           <li><a href="#arch-attention-deep">🎓 3.4 注意力机制完全理解</a></li>
+          <li><a href="#arch-head-meaning">🔬 3.4.5 "head" 究竟是什么</a></li>
           <li><a href="#arch-attention">3.5 GQA 注意力</a></li>
           <li><a href="#arch-mlp">3.6 SwiGLU MLP</a></li>
           <li><a href="#arch-deep-dive">🔬 3.7 一个 token 的完整旅程</a></li>
@@ -1180,6 +1181,294 @@ self.v_proj = nn.Linear(hidden_size, num_kv_heads * head_dim)          # 学"我
 
       <p>minimind 在 <code>self.flash = True</code> 时走这条快路径, 否则 fallback 到慢路径 (你能看到 6-9 步的显式计算)。
         这就是为什么 minimind 同时保留两条路径 — <strong>快路径生产, 慢路径教学</strong>。</p>
+
+      <h3 id="arch-head-meaning">3.4.5 🔬 深入: "head" 究竟是什么? 8 个头怎么并行运作?</h3>
+
+      <p>这是 attention 里最容易卡住的概念。"head" 不是物理意义上的"头"或"模块"，
+        是一种<strong>把 hidden_size 切分成多份独立子空间</strong>的张量操作。下面把它讲透。</p>
+
+      <h4>① 一句话定义</h4>
+      <p>"8 个 head" = 把 <code>(L, 512)</code> 的 Q/K/V <strong>切成 8 份独立的 <code>(L, 64)</code></strong>,
+        每份独立做一次完整的 attention 计算, 最后把 8 个结果<u>拼接</u>回 <code>(L, 512)</code>。</p>
+
+      <p>关键: <strong>不是 8 个独立的 Linear 层, 而是 1 个大 Linear 层的输出被切成 8 份</strong>。</p>
+
+      <h4>② Shape 拆解 (核心!)</h4>
+
+      <pre class="tree"><code>hidden state x:  <strong>(B, L, 512)</strong>           例: (1, 8, 512)
+
+   ↓ q_proj (Linear 512 → 512)
+xq (原始):       (B, L, 512)
+                  ↑ 这 512 维数学上等价于 "8 个 64 维向量拼起来"
+
+   ↓ <strong>view()</strong>: 把最后一维 512 重新解释成 (8, 64)
+xq (拆头):       <strong>(B, L, 8, 64)</strong>
+                       │   │
+                       │   └─ 每个 head 的维度 (head_dim = 64)
+                       └───── head 数量 (num_attention_heads = 8)
+
+   ↓ <strong>transpose(1, 2)</strong>: 把 head 维度提到前面 (方便并行计算)
+xq (最终):       <strong>(B, 8, L, 64)</strong>
+                       ↑ 现在 head 是第二个维度
+
+   到这里, 第 h 个 head 的 Q 是: xq[0, h, :, :], 形状 (L, 64)
+   8 个 head 的 Q 互相独立, 但在<strong>同一个张量里</strong>, 可以一次性矩阵乘法</code></pre>
+
+      <p>这个 view + transpose 的本质: <strong>没有任何参数变化, 只是把内存中的 512 维数据"重新理解"成 8 个 64 维</strong>。view 在 PyTorch 里是零拷贝操作。</p>
+
+      <h4>③ 单个 head 内部发生什么 (放大看)</h4>
+
+      <p>假设我们只关注第 3 个 head (h=3):</p>
+
+      <pre><code class="language-python"># 取出第 3 个 head 的 Q/K/V (B=1)
+Q_h3 = xq[0, 3, :, :]   # 形状: (L=8, 64)
+K_h3 = xk[0, 3, :, :]   # 形状: (L=8, 64)
+V_h3 = xv[0, 3, :, :]   # 形状: (L=8, 64)
+
+# 这个 head 完整的 attention 计算:
+# 1. Q · K^T 算"位置 i 对位置 j 的兴趣度"
+scores_h3 = Q_h3 @ K_h3.T              # 形状: (L=8, L=8)
+# scores_h3[2, 1] = 第 3 个 head 中, 位置 2 对位置 1 的兴趣度
+
+# 2. 缩放 (除以 sqrt(d_k))
+scores_h3 = scores_h3 / sqrt(64)       # 除以 sqrt(64) = 8
+
+# 3. 因果掩码 + softmax
+scores_h3 = scores_h3 + causal_mask    # 上三角设 -inf
+attn_h3 = softmax(scores_h3)           # 每行 sum = 1, 形状还是 (L, L)
+
+# 4. 加权求 V
+output_h3 = attn_h3 @ V_h3             # 形状: (L=8, 64)
+# 这就是第 3 个 head 的输出!</code></pre>
+
+      <p><strong>关键: 8 个 head 的 attention 矩阵彼此独立, 互不影响</strong>。
+        Head 3 可能让 "京"位置 重点关注"北" (62%),
+        Head 5 可能让 "京"位置 重点关注 "都" (40%) — 它们各自在自己的 64 维子空间里学不同的关系。</p>
+
+      <h4>④ 8 个 head 并行的真实代码</h4>
+
+      <p>PyTorch 不会真的循环 8 次, 而是用<strong>批量矩阵乘法</strong> (batched matmul) 一次算完:</p>
+
+      <pre><code class="language-python"># 此时 xq, xk, xv 都是 (B, 8, L, 64)
+# torch 的 @ 操作符在最后两个维度上做矩阵乘法, 前面的维度被当成 batch
+
+scores = xq @ xk.transpose(-2, -1)    # (B, 8, L, 64) @ (B, 8, 64, L)
+                                        # = (B, 8, L, L)
+# scores[b, h, i, j] = 第 h 个 head 中, 位置 i 对位置 j 的兴趣度
+
+# 一次算完 8 个 head 的所有 (L, L) attention 矩阵!
+# GPU 把这看成 "8 个独立的矩阵乘法", 并行执行
+
+scores = scores / sqrt(64)
+attn = softmax(scores, dim=-1)        # 每个 head 的每一行独立 softmax
+output = attn @ xv                     # (B, 8, L, L) @ (B, 8, L, 64) = (B, 8, L, 64)</code></pre>
+
+      <p>GPU 上, 这种 "batch of matmuls" 比单次大矩阵乘法<strong>更快</strong>, 因为:</p>
+      <ul class="bullets">
+        <li>8 个小矩阵乘法可以填满 GPU 的多个 Streaming Multiprocessor (SM)</li>
+        <li>每个小 matmul 占用更少 SRAM, 可以做更多 prefetch</li>
+        <li>Flash Attention v2/v3 专门优化这种 (head, L) tile 结构</li>
+      </ul>
+
+      <h4>⑤ 怎么合并 8 个 head 的输出?</h4>
+
+      <pre><code class="language-python"># 此时 output 是 (B, 8, L, 64)
+# 8 个 head 各自的输出在第 2 维 (head 维度)
+
+output = output.transpose(1, 2)        # (B, L, 8, 64)  ← 把 head 维度退回到第三位
+
+output = output.reshape(B, L, 512)     # (B, L, 512)
+# ↑ 这一行的物理含义: 把每个位置的 8 个 (64 维) 子向量 "拼起来" 成 512 维
+# 这是 "Multi-Head" 名字的真正由来 — 多个头的输出在最后一维 concatenation
+
+output = self.o_proj(output)           # 通过 W_O (512×512) 再做一次混合</code></pre>
+
+      <p>用图表示就是:</p>
+
+      <pre class="tree"><code>位置 t 的最终 attention 输出 = [
+   Head 0 的 64 维输出  ┐
+   Head 1 的 64 维输出  │
+   Head 2 的 64 维输出  │
+   Head 3 的 64 维输出  ├── 拼接 → 512 维向量
+   Head 4 的 64 维输出  │     ↓
+   Head 5 的 64 维输出  │   W_O (512×512)
+   Head 6 的 64 维输出  │     ↓
+   Head 7 的 64 维输出  ┘   最终输出 (512 维)
+]</code></pre>
+
+      <p><strong>不是相加, 不是平均, 是<u>拼接</u>!</strong> 这一点很多人会搞错。</p>
+
+      <h4>⑥ W_O 为什么需要?</h4>
+
+      <p>拼接后, 8 个 head 的信息<em>物理上</em>已经在同一个 512 维向量里, 但<em>语义上</em>是 8 个独立分量。
+        <strong>W_O (output projection) 的作用是让 8 个 head 之间的信息互相影响</strong>:</p>
+
+      <ul class="bullets">
+        <li>没有 W_O: 拼接后每个 head 的 64 维只能影响自己, 和其他 head 完全隔离</li>
+        <li>有 W_O: 每个输出维度都是 8 个 head 的<u>线性组合</u>, head 之间的信息能融合</li>
+      </ul>
+
+      <p>这就是为什么 W_Q / W_K / W_V / W_O 是 attention 的<strong>4 个核心可学习矩阵</strong>(不是 3 个)。</p>
+
+      <h4>⑦ 一张图: 8 个 head 的并行流</h4>
+
+      <pre class="tree"><code>hidden x: (B, L, 512)
+   │
+   ├──→ q_proj → (B, L, 512) ──→ view(B, L, 8, 64) ──→ transpose(1,2) ──→ (B, 8, L, 64)
+   ├──→ k_proj → (B, L, 128) ──→ view(B, L, 2, 64) ──→ transpose + repeat_kv ──→ (B, 8, L, 64)
+   └──→ v_proj → (B, L, 128) ──→ view(B, L, 2, 64) ──→ transpose + repeat_kv ──→ (B, 8, L, 64)
+                                                              │            │            │
+                                                              ▼            ▼            ▼
+                                                     ┌──────────────────────────────────┐
+                                                     │  并行 8 个独立 attention 计算    │
+                                                     │  ┌─────┐┌─────┐┌─────┐ ┌─────┐  │
+                                                     │  │head0││head1││head2│...│head7│  │
+                                                     │  │ 64d ││ 64d ││ 64d │   │ 64d │  │
+                                                     │  └──┬──┘└──┬──┘└──┬──┘   └──┬──┘  │
+                                                     │     │     │     │          │     │
+                                                     │   每个 head 算自己的:           │
+                                                     │   ① Q @ K^T → (L, L) attention │
+                                                     │   ② softmax + mask              │
+                                                     │   ③ @ V → (L, 64) 输出          │
+                                                     └──────────────────────────────────┘
+                                                              │     │     │          │
+                                                              ▼     ▼     ▼          ▼
+                                                          (B, 8, L, 64)
+                                                              │
+                                                              ▼  transpose(1,2) + reshape
+                                                          (B, L, 512)   ← 拼接 8 个 head 的输出
+                                                              │
+                                                              ▼  o_proj (W_O 512×512)
+                                                          (B, L, 512)   ← 最终 attention 输出</code></pre>
+
+      <h4>⑧ 1 个大头 vs 8 个小头: 为什么切?</h4>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>表达力</th><th>计算效率</th><th>问题</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>A: 单个大头</strong> (head_dim=512)</td>
+            <td>只能学一种"什么和什么相关"的模式</td>
+            <td>1 次大矩阵乘 (慢)</td>
+            <td>表达力受限 + softmax 在 512 维内积上数值不稳</td>
+          </tr>
+          <tr>
+            <td><strong>B: 8 个小头</strong> (head_dim=64) ← 主流</td>
+            <td>能学 8 种不同关系 (一头学语法, 一头学指代...)</td>
+            <td>8 次小矩阵乘并行 (快)</td>
+            <td>表达力强 + sqrt(64)=8 的 scale 让 softmax 稳定</td>
+          </tr>
+          <tr>
+            <td>C: 64 个微头 (head_dim=8)</td>
+            <td>理论上更多模式</td>
+            <td>太碎, GPU 效率低</td>
+            <td>每个 head 的 attention 矩阵噪声很大, 学不出明确模式</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p><strong>实践经验</strong>: head_dim ∈ {64, 128} 是甜蜜点。LLaMA / Qwen / GPT 全部如此。</p>
+
+      <h4>⑨ 不同 head 学到不同模式 (BERT 注意力可视化论文实证)</h4>
+
+      <p>Clark et al. 2019 用注意力可视化研究 BERT 的 12 层 × 12 head, 发现训练后涌现的"分工":</p>
+
+      <table class="data-table">
+        <thead><tr><th>Head 编号</th><th>学到的关注模式</th><th>例子</th></tr></thead>
+        <tbody>
+          <tr><td>某 head</td><td>关注下一个 token</td><td>"北" → 关注 "京"</td></tr>
+          <tr><td>某 head</td><td>关注上一个 token</td><td>"京" → 关注 "北"</td></tr>
+          <tr><td>某 head</td><td>关注句首 token</td><td>每个位置都关注位置 0</td></tr>
+          <tr><td>某 head</td><td>关注分隔符 [SEP]</td><td>"汇聚"位置</td></tr>
+          <tr><td>某 head</td><td>名词→对应代词</td><td>"小明"...→ "他"指向小明</td></tr>
+          <tr><td>某 head</td><td>动词→宾语</td><td>"吃" → "苹果"</td></tr>
+        </tbody>
+      </table>
+
+      <p>关键: <strong>训练初期 8 个 head 完全平等, 都是随机初始化</strong>。损失反传过程中, 每个 head 慢慢"找到"自己擅长的模式 (因为如果两个 head 学相同模式, 梯度会让它们分化以减少冗余)。</p>
+
+      <h4>⑩ GQA 的特殊性 (minimind 的实际配置)</h4>
+
+      <p>minimind 用 GQA: Q 有 <strong>8 个独立头</strong>, 但 K/V 只有 <strong>2 个头</strong>:</p>
+
+      <pre class="tree"><code><span class="tree-key">Q 头</span>:   Q_0  Q_1  Q_2  Q_3  Q_4  Q_5  Q_6  Q_7
+                └────┬────┘    └────┬────┘
+                     │              │
+                     ▼              ▼
+                  <span class="tree-key">KV_0</span>            <span class="tree-key">KV_1</span>     ← K 和 V 只有 2 个头
+                  ↓                ↓
+              复制 4 份        复制 4 份
+              ↓ ↓ ↓ ↓         ↓ ↓ ↓ ↓
+              K_0..K_3        K_4..K_7   ← 总共 8 个 K (跟 8 个 Q 配对)
+
+意思: Q_0,Q_1,Q_2,Q_3 都用同一份 KV (KV_0)
+      Q_4,Q_5,Q_6,Q_7 都用同一份 KV (KV_1)</code></pre>
+
+      <p>代码里通过 <code>repeat_kv(xk, n_rep=4)</code> 把 K/V 头数从 2 复制成 8, 让 K/V 跟 8 个 Q 一一对应。
+        这就是 §3.5 GQA 章节要讲的内容。</p>
+
+      <h4>⑪ 真实代码逐行注释 (model_minimind.py:175-216)</h4>
+
+      <pre><code class="language-python">def forward(self, x, position_embeddings, past_key_value=None, use_cache=False, attention_mask=None):
+    bsz, seq_len, _ = x.shape
+
+    # ═══════ 步骤 1: 三个 Linear 投影 ═══════
+    xq = self.q_proj(x)     # (B, L, num_attention_heads * head_dim) = (B, L, 8*64) = (B, L, 512)
+    xk = self.k_proj(x)     # (B, L, num_key_value_heads * head_dim) = (B, L, 2*64) = (B, L, 128)
+    xv = self.v_proj(x)     # (B, L, num_key_value_heads * head_dim) = (B, L, 2*64) = (B, L, 128)
+
+    # ═══════ 步骤 2: 切头 (核心!) ═══════
+    # view() 是零拷贝重排, 把最后一维拆成 (头数, head_dim)
+    xq = xq.view(bsz, seq_len, self.n_local_heads,    self.head_dim)   # (B, L, 8, 64)
+    xk = xk.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)   # (B, L, 2, 64)
+    xv = xv.view(bsz, seq_len, self.n_local_kv_heads, self.head_dim)   # (B, L, 2, 64)
+
+    # ═══════ 步骤 3: RoPE 旋转每个 head 的 Q/K ═══════
+    cos, sin = position_embeddings
+    xq, xk = apply_rotary_pos_emb(xq, xk, cos[:seq_len], sin[:seq_len])
+
+    # ═══════ 步骤 4 + 5: GQA 复制 K/V 头 + 把 head 维度提前 ═══════
+    xq, xk, xv = (
+        xq.transpose(1, 2),                        # (B, 8, L, 64)
+        repeat_kv(xk, self.n_rep).transpose(1, 2), # (B, 8, L, 64) ← 2 头复制 4 次
+        repeat_kv(xv, self.n_rep).transpose(1, 2)  # (B, 8, L, 64)
+    )
+
+    # ═══════ 步骤 6-9: 一次性算 8 个 head 的完整 attention ═══════
+    if self.flash:
+        # 快路径: Flash Attention 内部处理 head 维度
+        output = F.scaled_dot_product_attention(xq, xk, xv, is_causal=True)
+    else:
+        # 慢路径 (教学清晰):
+        scores = (xq @ xk.transpose(-2, -1)) / math.sqrt(self.head_dim)
+        # scores 形状: (B, 8, L, L) ← 8 个 head 的 (L, L) attention 矩阵
+        scores += causal_mask
+        scores = F.softmax(scores.float(), dim=-1).type_as(xq)
+        output = scores @ xv
+        # output 形状: (B, 8, L, 64) ← 8 个 head 各自的 (L, 64) 输出
+
+    # ═══════ 步骤 10: 合并 8 个 head ═══════
+    output = output.transpose(1, 2).reshape(bsz, seq_len, -1)
+    # 上一行做了两件事:
+    #   1. transpose(1, 2): (B, 8, L, 64) → (B, L, 8, 64)
+    #   2. reshape: 把最后两维 (8, 64) 平展成 512 = 拼接 8 个 head
+
+    # ═══════ 步骤 11: W_O 混合 ═══════
+    output = self.o_proj(output)    # (B, L, 512) → (B, L, 512)
+    return output, past_kv</code></pre>
+
+      <div class="callout note">
+        <strong>🎯 把这一节装进脑子里:</strong>
+        <ul class="bullets">
+          <li>"8 个 head" = <strong>把 512 维向量重新解释成 8 个 64 维的子向量</strong>, 没有额外参数</li>
+          <li>每个 head 在自己的 64 维子空间里<strong>独立</strong>跑完整 attention (Q@K^T → softmax → @V)</li>
+          <li>8 个 head 的 (L, L) attention 矩阵<strong>互相独立</strong>, 互不影响</li>
+          <li>GPU 用批量矩阵乘法<strong>同时</strong>算 8 个 head, 比 1 个大头更快</li>
+          <li>8 个 head 的输出<strong>拼接</strong>回 512 维 (不是相加!), 再通过 W_O 让 head 之间信息融合</li>
+          <li>训练后, 8 个 head 自然涌现"分工" (语法 / 指代 / 句首 / ...)</li>
+          <li>GQA 让 K/V 头数 &lt; Q 头数 (minimind: 2 KV vs 8 Q), 通过 <code>repeat_kv</code> 让 K/V 复制成 8 头跟 Q 配对</li>
+        </ul>
+      </div>
 
       <h3 id="arch-attention">3.5 GQA — 分组查询注意力</h3>
       <p>MiniMind 使用 <strong>Grouped-Query Attention</strong>：8 个 Query 头，但只有 2 个 KV 头。每个 KV 头被 4 个 Q 头共享，KV-Cache 显存减少 4×。</p>
