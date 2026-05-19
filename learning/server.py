@@ -230,35 +230,139 @@ def status():
 # =============================================================================
 #  Model loading
 # =============================================================================
+def _release_loaded_model():
+    """在加载新模型前释放老模型, 强制清显存."""
+    import gc
+    APP_STATE["model"] = None
+    APP_STATE["model_meta"] = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+
+
+def _vram_status():
+    """返回当前 GPU 显存状态 (GB)."""
+    if not torch.cuda.is_available():
+        return None
+    free_b, total_b = torch.cuda.mem_get_info(0)
+    return {
+        "total_gb":     round(total_b / 1024**3, 2),
+        "free_gb":      round(free_b / 1024**3, 2),
+        "used_gb":      round((total_b - free_b) / 1024**3, 2),
+        "alloc_torch_gb": round(torch.cuda.memory_allocated(0) / 1024**3, 2),
+        "reserved_torch_gb": round(torch.cuda.memory_reserved(0) / 1024**3, 2),
+    }
+
+
+def _estimate_model_vram_gb(hidden, layers, vocab=6400, use_moe=False, dtype_bytes=2):
+    """根据模型大小估算装入显存所需 GB."""
+    # weight tying 共享 embed + lm_head
+    embed = vocab * hidden
+    attn = 4 * hidden * hidden
+    inter = int(hidden * 8 / 3)
+    inter = 64 * ((inter + 63) // 64)
+    ffn = 3 * hidden * inter
+    if use_moe:
+        ffn = ffn * 5   # 4 routed + 1 shared (粗算)
+    per_layer = attn + ffn
+    params = embed + per_layer * layers
+    # 推理: 模型 + 少量 KV-Cache
+    return params * dtype_bytes / 1024**3
+
+
+@app.route("/api/free", methods=["POST"])
+def free_model():
+    """主动释放当前加载的模型 + 清显存缓存."""
+    before = _vram_status()
+    _release_loaded_model()
+    after = _vram_status()
+    freed_gb = None
+    if before and after:
+        freed_gb = round(before["used_gb"] - after["used_gb"], 2)
+    return jsonify({
+        "ok": True,
+        "freed_gb": freed_gb,
+        "vram_before": before,
+        "vram_after": after,
+    })
+
+
 @app.route("/api/load", methods=["POST"])
 def load_model():
-    """加载一个权重到内存。会替换掉之前加载的模型。"""
+    """加载一个权重到内存. 加载前会释放老模型 + 清显存."""
     body = request.get_json(force=True)
     weight = body.get("weight", "full_sft")
     hidden_size = int(body.get("hidden_size", 512))
     num_hidden_layers = int(body.get("num_hidden_layers", 8))
     use_moe = bool(body.get("use_moe", False))
     lora_weight = body.get("lora_weight", None)
+    # 新选项: 用户可以强制走 CPU, 显存不够时的逃生通道
+    target_device = body.get("device", APP_STATE["device"])
+    if target_device not in ("cuda", "cpu") and not target_device.startswith("cuda:"):
+        target_device = APP_STATE["device"]
+
+    # ── 0. 预检: 训练进程是否在跑 (会占用显存) ──
+    if APP_STATE.get("train_proc") and APP_STATE["train_proc"].poll() is None:
+        return jsonify({
+            "ok": False,
+            "error": "检测到训练子进程在跑, 它占用着显存. 请先到 14.5.5 点 '⏹ 停止' 再加载模型.",
+            "training_pid": APP_STATE["train_proc"].pid,
+        }), 409
+
+    # ── 1. 释放老模型 (关键! 不释放就会显存翻倍 OOM) ──
+    _release_loaded_model()
 
     try:
         from transformers import AutoTokenizer
         from model.model_minimind import MiniMindConfig, MiniMindForCausalLM
         from model.model_lora import apply_lora, load_lora
 
+        # ── 2. 预算显存检查 ──
+        if "cuda" in target_device:
+            need_gb = _estimate_model_vram_gb(hidden_size, num_hidden_layers, use_moe=use_moe)
+            vram = _vram_status()
+            if vram and vram["free_gb"] < need_gb * 1.3:   # 留 30% 余量
+                return jsonify({
+                    "ok": False,
+                    "error": (
+                        f"显存不够: 模型估算需要 ~{need_gb:.2f} GB (含余量 {need_gb*1.3:.2f} GB), "
+                        f"但当前空闲只有 {vram['free_gb']:.2f} GB (总 {vram['total_gb']:.2f} GB)."
+                    ),
+                    "vram": vram,
+                    "needed_gb": round(need_gb, 2),
+                    "suggestions": [
+                        "1. 检查 Windows 任务管理器, 关掉其他占用 GPU 的程序 (浏览器/视频/游戏)",
+                        "2. 上面如果有正在跑的训练子进程, 先到 §14.5.5 点 '⏹ 停止'",
+                        "3. 加 device='cpu' 强制走 CPU 推理 (慢但能跑)",
+                        "4. 重启 server.py (PYTHON 进程的 CUDA 上下文有时会留 1-2 GB 残留)",
+                        "5. 若是训完刚加载, 等 5 秒再试 (driver 还在异步释放)",
+                    ],
+                }), 507
+
+        # ── 3. 找权重文件 ──
         cfg = MiniMindConfig(
             hidden_size=hidden_size,
             num_hidden_layers=num_hidden_layers,
             use_moe=use_moe
         )
-        model = MiniMindForCausalLM(cfg)
-
         moe_suffix = "_moe" if use_moe else ""
         ckp = ROOT / "out" / f"{weight}_{hidden_size}{moe_suffix}.pth"
         if not ckp.exists():
-            return jsonify({"ok": False, "error": f"权重文件不存在：{ckp}"}), 404
+            # 列出可用权重帮助诊断
+            avail = [p.stem for p in (ROOT / "out").glob("*.pth")]
+            return jsonify({
+                "ok": False,
+                "error": f"权重文件不存在: {ckp.name}",
+                "available_weights": avail[:30],
+            }), 404
 
-        state = torch.load(str(ckp), map_location=APP_STATE["device"])
+        # ── 4. 加载到 CPU, 再 move 到目标 device ──
+        # (先到 CPU 而不是直接 map_location=device, 避免 .to() 前显存翻倍)
+        model = MiniMindForCausalLM(cfg)
+        state = torch.load(str(ckp), map_location="cpu")
         model.load_state_dict(state, strict=True)
+        del state   # 立刻释放 state dict
 
         if lora_weight and lora_weight != "None":
             apply_lora(model)
@@ -266,7 +370,26 @@ def load_model():
             if lora_path.exists():
                 load_lora(model, str(lora_path))
 
-        model = model.eval().to(APP_STATE["device"])
+        # ── 5. 移到目标 device ──
+        try:
+            model = model.eval().to(target_device)
+        except torch.cuda.OutOfMemoryError as oom:
+            # 移动到 GPU 时 OOM, 释放并报告
+            del model
+            _release_loaded_model()
+            vram = _vram_status()
+            return jsonify({
+                "ok": False,
+                "error": f"移到 GPU 时 OOM: {str(oom)[:200]}",
+                "vram": vram,
+                "suggestions": [
+                    "1. 再试一次 (driver 异步释放, 通常 5 秒就够)",
+                    "2. 用 device='cpu' 走 CPU",
+                    "3. 重启 server.py",
+                    "4. nvidia-smi 看看哪个进程占着 GPU",
+                ],
+            }), 507
+
         tokenizer = AutoTokenizer.from_pretrained(str(ROOT / "model"))
 
         params_m = sum(p.numel() for p in model.parameters()) / 1e6
@@ -279,11 +402,29 @@ def load_model():
             "use_moe": use_moe,
             "lora": lora_weight if lora_weight and lora_weight != "None" else None,
             "params_m": round(params_m, 2),
-            "device": APP_STATE["device"],
+            "device": target_device,
         }
-        return jsonify({"ok": True, "meta": APP_STATE["model_meta"]})
+        return jsonify({
+            "ok": True,
+            "meta": APP_STATE["model_meta"],
+            "vram_after": _vram_status(),
+        })
+    except torch.cuda.OutOfMemoryError as oom:
+        _release_loaded_model()
+        vram = _vram_status()
+        return jsonify({
+            "ok": False,
+            "error": f"CUDA OOM 在创建/加载阶段: {str(oom)[:300]}",
+            "vram": vram,
+            "suggestions": [
+                "1. 用 device='cpu' 临时走 CPU 推理 (慢但能跑)",
+                "2. 关掉其他占 GPU 的进程, 重新加载",
+                "3. 重启 server.py 让 CUDA 上下文重置",
+            ],
+        }), 507
     except Exception as e:
         import traceback
+        _release_loaded_model()   # 失败也要清干净
         return jsonify({"ok": False, "error": str(e), "trace": traceback.format_exc()}), 500
 
 

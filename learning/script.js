@@ -1250,6 +1250,7 @@ function labBindUI() {
 
   // 加载模型
   document.getElementById('labLoadBtn')?.addEventListener('click', labLoadModel);
+  document.getElementById('labFreeBtn')?.addEventListener('click', labFreeMemory);
 
   // 聊天
   document.getElementById('labSendBtn')?.addEventListener('click', labSendChat);
@@ -1341,12 +1342,14 @@ function bindRange(rangeId, valId) {
 async function labLoadModel() {
   const btn = document.getElementById('labLoadBtn');
   const statusEl = document.getElementById('labLoadStatus');
+  const deviceEl = document.getElementById('labDevice');
   const body = {
     weight: document.getElementById('labWeight').value,
     hidden_size: +document.getElementById('labHidden').value,
     num_hidden_layers: +document.getElementById('labLayers').value,
     use_moe: document.getElementById('labMoE').checked,
-    lora_weight: document.getElementById('labLora').value
+    lora_weight: document.getElementById('labLora').value,
+    device: deviceEl ? deviceEl.value : 'cuda',
   };
 
   if (LAB.backend !== 'online') {
@@ -1356,7 +1359,7 @@ async function labLoadModel() {
 
   btn.disabled = true;
   btn.textContent = '⏳ 正在加载…';
-  statusEl.innerHTML = '⏳ 正在加载权重到显存...';
+  statusEl.innerHTML = '⏳ 正在加载权重...';
   try {
     const r = await fetch(LAB.apiBase + '/api/load', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1365,16 +1368,67 @@ async function labLoadModel() {
     const j = await r.json();
     if (j.ok) {
       const m = j.meta;
-      statusEl.innerHTML = `✅ 加载成功：<strong>${m.weight}_${m.hidden_size}</strong>${m.use_moe ? ' (MoE)' : ''} · ${m.params_m} M 参数 · ${m.device}`;
+      let extra = '';
+      if (j.vram_after) {
+        extra = ` · GPU 用 ${j.vram_after.used_gb}/${j.vram_after.total_gb} GB`;
+      }
+      statusEl.innerHTML = `✅ 加载成功：<strong>${m.weight}_${m.hidden_size}</strong>${m.use_moe ? ' (MoE)' : ''} · ${m.params_m} M 参数 · ${m.device}${extra}`;
       labRefreshStatus();
     } else {
-      statusEl.innerHTML = `❌ 加载失败：${j.error || '未知错误'}`;
+      // 增强错误显示: 包含 VRAM 信息和建议
+      let errHtml = `❌ <strong>加载失败:</strong> ${escapeHtml(j.error || '未知错误')}`;
+      if (j.vram) {
+        errHtml += `<br><span style="font-size:12px;color:var(--text-dim)">📊 GPU 显存: 空闲 ${j.vram.free_gb} / ${j.vram.total_gb} GB &nbsp; (torch 占用 ${j.vram.alloc_torch_gb} GB)</span>`;
+      }
+      if (j.needed_gb) {
+        errHtml += `<br><span style="font-size:12px;color:var(--text-dim)">📏 模型估算需要 ${j.needed_gb} GB</span>`;
+      }
+      if (j.suggestions && j.suggestions.length) {
+        errHtml += `<details style="margin-top:6px"><summary style="cursor:pointer;color:var(--accent);font-size:12px">💡 解决建议 (点开查看)</summary><ul style="margin:6px 0;padding-left:20px;font-size:12px;line-height:1.7">`;
+        j.suggestions.forEach(s => { errHtml += `<li>${escapeHtml(s)}</li>`; });
+        errHtml += `</ul></details>`;
+      }
+      if (j.training_pid) {
+        errHtml += `<br><button class="primary-btn" style="margin-top:6px;font-size:12px" onclick="labTrainStop().then(()=>setTimeout(labLoadModel, 1500))">⏹ 立即停止训练并重试加载</button>`;
+      }
+      if (j.available_weights) {
+        errHtml += `<br><span style="font-size:12px;color:var(--text-dim)">可用权重: ${j.available_weights.map(w => `<code>${escapeHtml(w)}</code>`).join(', ')}</span>`;
+      }
+      statusEl.innerHTML = errHtml;
     }
   } catch (e) {
-    statusEl.innerHTML = `❌ 网络错误：${e.message}`;
+    statusEl.innerHTML = `❌ 网络错误：${escapeHtml(e.message)}`;
   } finally {
     btn.disabled = false;
-    btn.textContent = '📥 加载到 GPU';
+    btn.textContent = '📥 加载';
+  }
+}
+
+async function labFreeMemory() {
+  const btn = document.getElementById('labFreeBtn');
+  const statusEl = document.getElementById('labLoadStatus');
+  if (LAB.backend !== 'online') {
+    statusEl.innerHTML = '🟡 离线模式';
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '⏳ 释放中…';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/free', { method: 'POST' });
+    const j = await r.json();
+    if (j.ok) {
+      const fr = j.freed_gb !== null ? `${j.freed_gb} GB` : '?';
+      const after = j.vram_after ? ` · 现空闲 ${j.vram_after.free_gb}/${j.vram_after.total_gb} GB` : '';
+      statusEl.innerHTML = `🗑️ 已释放 ${fr}${after}`;
+      labRefreshStatus();
+    } else {
+      statusEl.innerHTML = `❌ ${escapeHtml(j.error || '')}`;
+    }
+  } catch (e) {
+    statusEl.innerHTML = `❌ ${escapeHtml(e.message)}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🗑️ 释放显存';
   }
 }
 

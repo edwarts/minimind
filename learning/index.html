@@ -4038,7 +4038,12 @@ cd C:\code-base\minimind\learning
           <label>层数 <select id="labLayers"><option value="8">8</option><option value="16">16</option></select></label>
           <label><input type="checkbox" id="labMoE"> MoE</label>
           <label>LoRA <select id="labLora"><option value="None">无</option><option value="lora_medical">lora_medical</option><option value="lora_identity">lora_identity</option></select></label>
-          <button id="labLoadBtn" class="primary-btn">📥 加载到 GPU</button>
+          <label>设备 <select id="labDevice">
+            <option value="cuda">cuda (GPU, 推荐)</option>
+            <option value="cpu">cpu (慢但不占显存, OOM 时备用)</option>
+          </select></label>
+          <button id="labLoadBtn" class="primary-btn">📥 加载</button>
+          <button id="labFreeBtn" type="button" style="background:var(--bg);color:var(--text);border:1px solid var(--border)">🗑️ 释放显存</button>
         </div>
         <div class="lab-load-status" id="labLoadStatus"></div>
       </div>
