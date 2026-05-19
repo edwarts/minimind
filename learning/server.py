@@ -452,13 +452,21 @@ def _stream_tokens(prompt: str, max_new_tokens: int, temperature: float, top_p: 
     inputs = tokenizer(text, return_tensors="pt", truncation=True).to(device)
     input_len = inputs["input_ids"].shape[1]
 
-    yield f"data: {json.dumps({'type':'start','prompt_tokens': input_len})}\n\n"
+    yield f"data: {json.dumps({'type':'start','prompt_tokens': input_len}, ensure_ascii=False)}\n\n"
 
     # 我们手动循环采样，方便流式 yield
     generated = inputs["input_ids"]
     past_kv = None
     t0 = time.time()
     n_generated = 0
+
+    # ⚠️ Byte-Level BPE 关键修复 ⚠️
+    # 单个 token 可能是"半个汉字" (中文 3 字节, BPE 可能跨 token 切分)。
+    # 逐 token decode 会出现 � 乱码。
+    # 正确做法: 累积 ids, decode 完整序列, 输出与上次 decode 结果的差量。
+    generated_ids = []      # 仅 assistant 部分新生成的 ids
+    last_decoded = ""       # 上次累积 decode 出来的字符串
+    pending_eos = False
 
     with torch.no_grad():
         for step in range(max_new_tokens):
@@ -483,15 +491,40 @@ def _stream_tokens(prompt: str, max_new_tokens: int, temperature: float, top_p: 
             generated = torch.cat([generated, next_tok], dim=1)
             n_generated += 1
 
-            tok_text = tokenizer.decode(next_tok[0], skip_special_tokens=True)
+            next_id = int(next_tok.item())
+            generated_ids.append(next_id)
+
+            # 累积 decode 出完整字符串 + 算增量
+            full_decoded = tokenizer.decode(generated_ids, skip_special_tokens=True)
+            if "�" in full_decoded[len(last_decoded):]:
+                # 仍有不完整字节序列, 等下一个 token 凑齐再发送
+                # 但要小心: 如果连续多个 token 都凑不齐 (不可能, 除非模型坏掉),
+                # 至少在循环结束时强制 flush 一次.
+                if next_id == tokenizer.eos_token_id:
+                    pending_eos = True
+                    break
+                continue
+
+            delta = full_decoded[len(last_decoded):]
+            last_decoded = full_decoded
+
             elapsed = time.time() - t0
             tps = n_generated / max(elapsed, 1e-3)
-            yield f"data: {json.dumps({'type':'token','text':tok_text,'tps':round(tps,1),'n':n_generated})}\n\n"
 
-            if next_tok.item() == tokenizer.eos_token_id:
+            if delta:
+                yield f"data: {json.dumps({'type':'token','text':delta,'tps':round(tps,1),'n':n_generated}, ensure_ascii=False)}\n\n"
+
+            if next_id == tokenizer.eos_token_id:
                 break
 
-    yield f"data: {json.dumps({'type':'done','tokens':n_generated,'elapsed':round(time.time()-t0,2)})}\n\n"
+        # 循环结束: 如果还有累积的字节没 flush, 强制发一次 (errors=replace 兜底)
+        if generated_ids:
+            full_final = tokenizer.decode(generated_ids, skip_special_tokens=True)
+            tail = full_final[len(last_decoded):]
+            if tail:
+                yield f"data: {json.dumps({'type':'token','text':tail,'tps':round(n_generated/max(time.time()-t0, 1e-3), 1),'n':n_generated}, ensure_ascii=False)}\n\n"
+
+    yield f"data: {json.dumps({'type':'done','tokens':n_generated,'elapsed':round(time.time()-t0,2)}, ensure_ascii=False)}\n\n"
 
 
 @app.route("/api/chat", methods=["POST"])
