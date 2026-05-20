@@ -860,6 +860,176 @@ def train_stream():
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.route("/api/quick_train", methods=["POST"])
+def quick_train():
+    """对一句话过拟合 N 步, 实时返回 loss + 关键位置 top-K 预测变化.
+
+    教学目的: 让用户亲眼看到"中国的首都是北京"是怎么被模型"学会"的.
+
+    输入:
+      text         str   要学的句子, e.g. "中国的首都是北京"
+      steps        int   训练步数 (默认 20)
+      learning_rate float (默认 1e-3, 比正常 SFT 大很多以便快速过拟合演示)
+      keep_changes bool  默认 false, 训完恢复原权重不污染用户已加载的 checkpoint
+
+    输出:
+      history: [{step, loss, target_prob, top5}, ...]
+      tokens: 输入 token 列表
+      target_token: 末位置的预测目标 (= 最后一个 token)
+      summary: 训练前/后对比
+    """
+    if APP_STATE["model"] is None:
+        return jsonify({"ok": False, "error": "未加载模型. 请先到 §14.5.2 加载一个权重."}), 400
+
+    body = request.get_json(force=True)
+    text = (body.get("text") or "").strip()
+    steps = max(1, min(int(body.get("steps", 20)), 200))
+    lr = float(body.get("learning_rate", 1e-3))
+    keep_changes = bool(body.get("keep_changes", False))
+
+    if not text:
+        return jsonify({"ok": False, "error": "输入为空"}), 400
+
+    try:
+        import copy
+        model = APP_STATE["model"]
+        tokenizer = APP_STATE["tokenizer"]
+        device = APP_STATE["device"]
+
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(ids) < 2:
+            return jsonify({"ok": False, "error": "需要至少 2 个 token"}), 400
+        if len(ids) > 64:
+            ids = ids[:64]
+
+        input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+        x_ids = input_ids[:, :-1]
+        y_ids = input_ids[:, 1:]
+        last_target_id = int(ids[-1])
+        last_target_text = tokenizer.decode([last_target_id], skip_special_tokens=False)
+
+        tokens_meta = [{
+            "id": int(tid),
+            "tok": tokenizer.decode([int(tid)], skip_special_tokens=False),
+        } for tid in ids]
+
+        # ⚠️ 备份原权重 (避免污染用户模型)
+        saved_state = None
+        if not keep_changes:
+            saved_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+        # 设置训练状态
+        was_training = model.training
+        model.train()
+
+        try:
+            # 一个临时 optimizer (不复用全局)
+            optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+            loss_fct = torch.nn.CrossEntropyLoss()
+
+            history = []
+
+            # ── 训练前: 看初始预测 ──
+            with torch.no_grad():
+                model.eval()
+                out = model(x_ids)
+                last_logits = out.logits[0, -1, :].float()
+                last_probs = torch.softmax(last_logits, dim=-1)
+                topv, topi = torch.topk(last_probs, 5)
+                initial_top5 = [{
+                    "id": int(i),
+                    "tok": tokenizer.decode([int(i)], skip_special_tokens=False),
+                    "prob": float(v),
+                } for v, i in zip(topv.tolist(), topi.tolist())]
+                initial_target_prob = float(last_probs[last_target_id].item())
+                model.train()
+
+            history.append({
+                "step": 0,
+                "loss": None,
+                "target_prob": initial_target_prob,
+                "top5": initial_top5,
+            })
+
+            # ── 训练循环 ──
+            for step in range(1, steps + 1):
+                out = model(x_ids)
+                logits = out.logits
+                loss = loss_fct(logits.reshape(-1, logits.size(-1)), y_ids.reshape(-1))
+
+                optimizer.zero_grad()
+                loss.backward()
+                # 防止过激更新, 加 grad clip
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+
+                # 记录当前对 last target 的预测
+                with torch.no_grad():
+                    last_logits = logits[0, -1, :].detach().float()
+                    last_probs = torch.softmax(last_logits, dim=-1)
+                    topv, topi = torch.topk(last_probs, 5)
+                    top5 = [{
+                        "id": int(i),
+                        "tok": tokenizer.decode([int(i)], skip_special_tokens=False),
+                        "prob": float(v),
+                    } for v, i in zip(topv.tolist(), topi.tolist())]
+                    target_prob = float(last_probs[last_target_id].item())
+
+                history.append({
+                    "step": step,
+                    "loss": float(loss.item()),
+                    "target_prob": target_prob,
+                    "top5": top5,
+                })
+
+            final_loss = history[-1]["loss"]
+            final_target_prob = history[-1]["target_prob"]
+
+        finally:
+            # 恢复模型状态
+            if not was_training:
+                model.eval()
+            # 恢复权重 (除非用户要保留)
+            if saved_state is not None:
+                model.load_state_dict(saved_state)
+                del saved_state
+                import gc
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        return jsonify({
+            "ok": True,
+            "text": text,
+            "tokens": tokens_meta,
+            "target": {"id": last_target_id, "tok": last_target_text},
+            "history": history,
+            "summary": {
+                "initial_target_prob": initial_target_prob,
+                "final_target_prob": final_target_prob,
+                "final_loss": final_loss,
+                "improvement_x": (final_target_prob / max(initial_target_prob, 1e-10))
+                                  if initial_target_prob > 0 else None,
+                "steps": steps,
+                "learning_rate": lr,
+                "kept": keep_changes,
+            },
+        })
+
+    except torch.cuda.OutOfMemoryError as e:
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:200]}",
+                        "suggestions": ["缩短输入文本 (<32 token)", "用更小模型加载"]}), 507
+    except Exception as e:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[/api/quick_train] {e}\n{tb}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e), "trace": tb}), 500
+
+
 @app.route("/api/attention_trace", methods=["POST"])
 def attention_trace():
     """逐层追踪 attention 内部状态 (供 §17.5 实时追踪面板使用).

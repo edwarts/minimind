@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initE2E();           // 端到端 E2E 交互演示
   initVocab();         // §17.3 词表浏览器
   initAttnTrace();     // §17.5 注意力实时追踪
+  initQuickTrain();    // §17.1.5 真实学习演示
 });
 
 /* ---------- KaTeX 渲染 ---------- */
@@ -3248,3 +3249,180 @@ function renderAttnHeatmap(matrix, tokLabels, cls = '') {
   return html;
 }
 
+
+/* =========================================================================
+ *  §17.1.5 真实学习演示 — 调 /api/quick_train
+ * ========================================================================= */
+
+function initQuickTrain() {
+  const runBtn = document.getElementById('qtrainRun');
+  if (!runBtn) return;
+  runBtn.addEventListener('click', qtrainRun);
+  document.getElementById('qtrainText').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); qtrainRun(); }
+  });
+  document.querySelectorAll('.qtrain-preset').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('qtrainText').value = b.getAttribute('data-text');
+    });
+  });
+}
+
+async function qtrainRun() {
+  const text = document.getElementById('qtrainText').value.trim();
+  const steps = +document.getElementById('qtrainSteps').value;
+  const lr = +document.getElementById('qtrainLR').value;
+  const keep = document.getElementById('qtrainKeep').checked;
+  const btn = document.getElementById('qtrainRun');
+  const status = document.getElementById('qtrainStatus');
+  const result = document.getElementById('qtrainResult');
+
+  if (!text) { alert('请输入要学的句子'); return; }
+
+  const online = await vocabEnsureBackend();
+  if (!online) {
+    result.innerHTML = '<div class="trace-empty">🟡 后端离线。这个工具需要真实模型 forward+backward。</div>';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = '⏳ 训练中...';
+  status.textContent = `⏳ 跑 ${steps} 步 AdamW (lr=${lr})...`;
+  result.innerHTML = '<div class="trace-empty">⏳ 正在训练, 大约 5-15 秒...</div>';
+
+  try {
+    const r = await fetch(LAB.apiBase + '/api/quick_train', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, steps, learning_rate: lr, keep_changes: keep })
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      result.innerHTML = `<div class="trace-empty" style="color:var(--bad)">❌ ${escapeHtml(j.error || '')}</div>`;
+      status.textContent = '';
+      return;
+    }
+    renderQuickTrain(j, result);
+    const initP = (j.summary.initial_target_prob * 100).toFixed(3);
+    const finalP = (j.summary.final_target_prob * 100).toFixed(2);
+    const restored = j.summary.kept ? '🔒 保留训练权重' : '↻ 已恢复原权重';
+    status.innerHTML = `✅ 完成 · "${escapeHtml(j.target.tok)}" 的预测概率: <strong>${initP}% → ${finalP}%</strong> · ${restored}`;
+  } catch (e) {
+    result.innerHTML = `<div class="trace-empty" style="color:var(--bad)">❌ ${escapeHtml(e.message)}</div>`;
+    status.textContent = '';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '▶ 开始真实训练';
+  }
+}
+
+function renderQuickTrain(data, container) {
+  const { text, tokens, target, history, summary } = data;
+  const xTokens = tokens.slice(0, -1);
+
+  let html = '';
+
+  // ─── Section 1: 任务说明 ───
+  html += `<div class="qtrain-task-card">`;
+  html += `<div class="qtrain-task-title">📚 训练任务</div>`;
+  html += `<div class="qtrain-task-row"><span class="qtrain-task-label">原句:</span><code class="qtrain-task-text">"${escapeHtml(text)}"</code></div>`;
+  html += `<div class="qtrain-task-row"><span class="qtrain-task-label">X (输入):</span><div class="qtrain-task-tokens">`;
+  xTokens.forEach(t => { html += `<span class="qtrain-tok x">${escapeHtml(t.tok)}</span>`; });
+  html += `</div></div>`;
+  html += `<div class="qtrain-task-row"><span class="qtrain-task-label">Y (要预测):</span><div class="qtrain-task-tokens"><span class="qtrain-tok y target">${escapeHtml(target.tok)}</span><span style="font-size:11px;color:var(--text-dim);margin-left:8px">id=${target.id}</span></div></div>`;
+  html += `<div class="qtrain-task-hint">⚡ 训练目标: 让模型看到 X 时, 把 "${escapeHtml(target.tok)}" 的概率推到接近 100%</div>`;
+  html += `</div>`;
+
+  // ─── Section 2: 训练曲线 ───
+  html += `<div class="qtrain-chart-card">`;
+  html += `<div class="qtrain-task-title">📈 训练曲线</div>`;
+  html += `<div class="qtrain-charts-grid">`;
+  html += `<div><div class="qtrain-chart-label">Loss (cross-entropy)</div><svg class="qtrain-chart" id="qtrainLossChart" viewBox="0 0 400 150"></svg></div>`;
+  html += `<div><div class="qtrain-chart-label">"${escapeHtml(target.tok)}" 的预测概率 (越接近 1 越好)</div><svg class="qtrain-chart" id="qtrainProbChart" viewBox="0 0 400 150"></svg></div>`;
+  html += `</div>`;
+  html += `<div class="qtrain-summary">`;
+  const initP = (summary.initial_target_prob * 100).toFixed(3);
+  const finalP = (summary.final_target_prob * 100).toFixed(2);
+  const xfactor = summary.improvement_x !== null ? `${summary.improvement_x.toFixed(0)}×` : '?';
+  html += `<div class="qtrain-summary-cell"><div class="qtrain-summary-label">训练前 P("${escapeHtml(target.tok)}")</div><div class="qtrain-summary-val">${initP}%</div></div>`;
+  html += `<div class="qtrain-summary-cell"><div class="qtrain-summary-label">训练后 P("${escapeHtml(target.tok)}")</div><div class="qtrain-summary-val" style="color:var(--good)">${finalP}%</div></div>`;
+  html += `<div class="qtrain-summary-cell"><div class="qtrain-summary-label">提升倍数</div><div class="qtrain-summary-val" style="color:var(--grad-2)">${xfactor}</div></div>`;
+  html += `<div class="qtrain-summary-cell"><div class="qtrain-summary-label">最终 loss</div><div class="qtrain-summary-val">${summary.final_loss !== null ? summary.final_loss.toFixed(4) : '?'}</div></div>`;
+  html += `</div></div>`;
+
+  // ─── Section 3: 每步 top-5 演化 ───
+  html += `<div class="qtrain-chart-card">`;
+  html += `<div class="qtrain-task-title">🔍 模型每步对最后位置的 Top-5 预测 (★ = 正确答案)</div>`;
+  html += `<div class="qtrain-table-wrap"><table class="qtrain-table">`;
+  html += `<thead><tr><th>step</th><th>loss</th><th>top-5 (token / 概率)</th></tr></thead><tbody>`;
+  const indices = pickKeySteps(history.length);
+  indices.forEach(i => {
+    const h = history[i];
+    const isMilestone = i === 0 || i === history.length - 1 || i === Math.floor(history.length / 2);
+    const lossStr = h.loss !== null ? h.loss.toFixed(3) : '—';
+    const cls = isMilestone ? 'milestone' : '';
+    html += `<tr class="${cls}"><td>${h.step}</td><td><code>${lossStr}</code></td><td>`;
+    h.top5.forEach(p => {
+      const isTarget = p.id === target.id;
+      const star = isTarget ? '★' : '';
+      const tokCls = isTarget ? 'qtrain-cand-target' : 'qtrain-cand';
+      const pct = (p.prob * 100).toFixed(p.prob > 0.01 ? 1 : 3);
+      html += `<span class="${tokCls}"><code>${escapeHtml(p.tok)}</code>${star} <small>${pct}%</small></span>`;
+    });
+    html += `</td></tr>`;
+  });
+  html += `</tbody></table></div></div>`;
+
+  container.innerHTML = html;
+
+  // 画曲线
+  drawQTrainChart('qtrainLossChart', history.map(h => h.step), history.map(h => h.loss), 'rgba(236, 72, 153, .85)');
+  drawQTrainChart('qtrainProbChart', history.map(h => h.step), history.map(h => h.target_prob), 'rgba(16, 185, 129, .85)', 0, 1);
+}
+
+function pickKeySteps(total) {
+  if (total <= 12) return Array.from({ length: total }, (_, i) => i);
+  const idx = new Set([0, 1, 2, 5, 10, Math.floor(total / 4), Math.floor(total / 2), Math.floor(3 * total / 4), total - 1]);
+  return [...idx].filter(i => i < total).sort((a, b) => a - b);
+}
+
+function drawQTrainChart(svgId, xs, ys, color, yMin, yMax) {
+  const svg = document.getElementById(svgId);
+  if (!svg) return;
+  const W = 400, H = 150;
+  const padL = 35, padR = 10, padT = 12, padB = 20;
+  const valid = ys.map((y, i) => ({ x: xs[i], y })).filter(p => p.y !== null && p.y !== undefined && !isNaN(p.y));
+  if (valid.length < 2) {
+    svg.innerHTML = '<text x="50%" y="50%" text-anchor="middle" fill="#9aa6b2" font-size="11">数据不足</text>';
+    return;
+  }
+  const xMinV = Math.min(...valid.map(p => p.x));
+  const xMaxV = Math.max(...valid.map(p => p.x));
+  const yMinV = yMin !== undefined ? yMin : Math.min(...valid.map(p => p.y));
+  const yMaxV = yMax !== undefined ? yMax : Math.max(...valid.map(p => p.y));
+  const xRange = xMaxV - xMinV || 1;
+  const yRange = (yMaxV - yMinV) || 1;
+  const xScale = (x) => padL + (x - xMinV) / xRange * (W - padL - padR);
+  const yScale = (y) => H - padB - (y - yMinV) / yRange * (H - padT - padB);
+
+  const points = valid.map(p => `${xScale(p.x).toFixed(1)},${yScale(p.y).toFixed(1)}`).join(' ');
+  const fillPath = `M ${xScale(valid[0].x).toFixed(1)} ${H - padB} L ` + points + ` L ${xScale(valid[valid.length - 1].x).toFixed(1)} ${H - padB} Z`;
+
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="grad-${svgId}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${color}"/>
+        <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#2a3340" stroke-width="1"/>
+    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#2a3340" stroke-width="1"/>
+    <text x="${padL - 3}" y="${padT + 4}" text-anchor="end" fill="#9aa6b2" font-size="9">${yMaxV.toFixed(2)}</text>
+    <text x="${padL - 3}" y="${H - padB + 3}" text-anchor="end" fill="#9aa6b2" font-size="9">${yMinV.toFixed(2)}</text>
+    <text x="${padL}" y="${H - 4}" text-anchor="start" fill="#9aa6b2" font-size="9">step ${xMinV}</text>
+    <text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="#9aa6b2" font-size="9">${xMaxV}</text>
+    <path d="${fillPath}" fill="url(#grad-${svgId})" opacity="0.4"/>
+    <polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>
+    ${valid.map(p => `<circle cx="${xScale(p.x).toFixed(1)}" cy="${yScale(p.y).toFixed(1)}" r="2" fill="${color}"/>`).join('')}
+  `;
+}

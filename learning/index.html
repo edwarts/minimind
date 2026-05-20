@@ -103,6 +103,7 @@
         <ul>
           <li><a href="#e2e-train">17.1 训练演示</a></li>
           <li><a href="#e2e-infer">17.2 推理演示</a></li>
+          <li><a href="#e2e-real-train">🔥 17.1.5 真实学习演示</a></li>
           <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
           <li><a href="#vocab-extend">🔧 17.3.4 词表扩展</a></li>
           <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a></li>
@@ -5030,6 +5031,85 @@ python train_pretrain.py --from_resume 1</code></pre>
             <div class="e2e-step-body"></div>
           </div>
         </div>
+      </div>
+
+      <!-- ============= 🔥 17.1.5 真实学习演示 (调用 /api/quick_train) ============= -->
+      <h3 id="e2e-real-train">17.1.5 🔥 真实学习演示 — 看模型在你眼前"学会"一句话</h3>
+
+      <p>上面 §17.1 是模拟流程。<strong>这个面板真的训练模型几十步</strong>: 调 <code>/api/quick_train</code>,
+        让 minimind 在你眼前用 AdamW 过拟合一句话, 实时看 loss 下降 + 目标 token 概率从 ~0% 涨到接近 100%。
+        训完会自动恢复原权重 (不污染你加载的 checkpoint)。</p>
+
+      <div class="callout note">
+        <strong>使用前提:</strong> §14.5.2 加载了一个权重 (推荐 <code>full_sft_512</code>)。
+        没加载会报错。
+      </div>
+
+      <div class="e2e-card">
+        <div class="trace-input-row">
+          <label style="flex:1">
+            <strong>要"学会"的句子</strong>
+            <input type="text" id="qtrainText" value="中国的首都是北京"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <label>
+            <strong>训练步数</strong>
+            <input type="number" id="qtrainSteps" value="30" min="5" max="100"
+                   style="width:80px;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px">
+          </label>
+          <label>
+            <strong>学习率</strong>
+            <select id="qtrainLR" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px">
+              <option value="0.0001">1e-4 (温和)</option>
+              <option value="0.001" selected>1e-3 (快速演示)</option>
+              <option value="0.01">1e-2 (激进, 容易爆)</option>
+            </select>
+          </label>
+          <label style="font-size:12px;color:var(--text-dim);align-self:center">
+            <input type="checkbox" id="qtrainKeep"> 保留权重<br>(默认训完恢复)
+          </label>
+          <button id="qtrainRun" class="primary-btn" style="margin-top:18px">▶ 开始真实训练</button>
+        </div>
+
+        <div class="trace-presets" style="margin-top:8px">
+          <span style="font-size:12px;color:var(--text-dim)">快捷:</span>
+          <button class="qtrain-preset" data-text="中国的首都是北京">中国/北京</button>
+          <button class="qtrain-preset" data-text="苹果是一种水果">苹果</button>
+          <button class="qtrain-preset" data-text="1 加 1 等于 2">数学</button>
+          <button class="qtrain-preset" data-text="人类是哺乳动物">分类</button>
+        </div>
+
+        <div id="qtrainStatus" style="margin-top:10px;font-size:12px;color:var(--text-dim)"></div>
+        <div id="qtrainResult"></div>
+      </div>
+
+      <div class="callout">
+        <strong>🎓 看完这个演示能理解什么:</strong>
+        <ul class="bullets">
+          <li>训练第 0 步: 模型对"北"的预测概率可能只有 0.0001 (vocab=6400, 随机猜中的基线)</li>
+          <li>训练第 10 步: loss 大幅下降, "北"的概率涨到 ~10%, top-5 候选已经包含"北"</li>
+          <li>训练第 30 步: 模型几乎能 100% 正确预测 "北", loss 接近 0</li>
+          <li>这就是 LM 训练的全部本质 — <strong>对每个位置的下一 token 预测做 cross-entropy 优化</strong></li>
+          <li>注意: 这是过拟合一句话, 不代表模型"理解"了首都的概念. 大规模训练是把这个过程在 千亿 token 上重复</li>
+        </ul>
+      </div>
+
+      <div class="callout warn">
+        <strong>🤔 为什么直接问"中国的首都"模型可能答非所问?</strong>
+        <ol class="bullets">
+          <li><strong>训练数据规模太小</strong>: minimind 用 1.5GB pretrain_hq, 没强制覆盖"首都"这类事实, 模型可能没"见过"或没记住</li>
+          <li><strong>26M 参数容量有限</strong>: 这点参数装不下世界上所有国家的首都, 出现部分"忘记"是正常的</li>
+          <li><strong>检查加载的权重</strong>:
+            <ul style="margin-top:4px">
+              <li>用 <code>pretrain_512</code> 直接对话会答非所问 - 它没经过 SFT, 不会"对话"</li>
+              <li>必须用 <code>full_sft_512</code> 才能进行问答</li>
+              <li>用 <code>dpo_512</code> / <code>reason_512</code> 更好</li>
+            </ul>
+          </li>
+          <li><strong>推理参数</strong>: temperature 太高 (&gt;1.0) 会让回答随机, 试试调到 0.5-0.7</li>
+          <li><strong>ChatML 模板</strong>: 必须用 <code>apply_chat_template</code> 包成对话格式, 直接喂 raw 文本模型会接龙而不是回答</li>
+          <li><strong>体验真实差距</strong>: 上面这个面板能让你看到, 给模型 30 步专门训练, 它<em>立刻</em>就能答对 "首都是北京"。所以"答非所问" 是<em>没学过 / 学得不够</em>, 不是架构问题</li>
+        </ol>
       </div>
 
       <!-- ============= 🔮 推理演示 ============= -->
