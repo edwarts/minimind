@@ -67,6 +67,7 @@
           <li><a href="#pretrain-deep-dive">🔬 6.4 从 jsonl 到一次 step</a></li>
           <li><a href="#pretrain-data-engineering">🔬 6.5 预训练数据工程 (扩数据)</a></li>
           <li><a href="#pretrain-real-world-recipe">🌐 6.6 FineWeb 配方: 训 4B/9B 够不够</a></li>
+          <li><a href="#pretrain-batch-flow">🔬 6.7 Batch/Accum/Step 全流程</a></li>
         </ul>
       </li>
       <li><a href="#sft">💬 7. 步骤③：SFT</a></li>
@@ -3161,6 +3162,300 @@ tokenized = ds.map(lambda x: tokenizer(x["text"]), num_proc=16, batched=True)</c
           <li>真正卡你的是 <strong>SSD / tokenize 速度 / 数据混合调度</strong>, 不是 token 数量</li>
           <li>9B Chinchilla = 180B token, 200 GB SSD + 8× H100 训 6 天能跑完</li>
         </ul>
+      </div>
+
+      <h3 id="pretrain-batch-flow">6.7 🔬 深度专题: 100GB 文本到底怎么被"喂"给模型? Batch / Accumulation / Step / Epoch 全流程</h3>
+
+      <p>这是高频问题: <strong>"100GB 长文本, 模型是一句一句学的, 还是分块学? 是每条样本就更新权重, 还是一次次更新?"</strong>
+        答案是: <em>都不是, 但更接近"分块批量后更新"</em>。下面用 minimind <code>train_pretrain.py</code> 真实代码 + 真实数字讲清楚。</p>
+
+      <h4>① 几个必须分清的概念</h4>
+
+      <table class="data-table">
+        <thead><tr><th>名词</th><th>是什么</th><th>minimind 默认值</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>sample</strong> (样本)</td>
+            <td>jsonl 里一行 <code>{"text": "..."}</code>, 可能是一句话也可能是一篇文档</td>
+            <td>~4.2M 条 (pretrain_hq.jsonl)</td>
+          </tr>
+          <tr>
+            <td><strong>max_seq_len</strong></td>
+            <td>每条样本被 tokenizer 截断/pad 到固定 token 数</td>
+            <td><strong>512</strong></td>
+          </tr>
+          <tr>
+            <td><strong>batch_size</strong></td>
+            <td>一个 batch 包含多少条样本 (并行喂给 GPU)</td>
+            <td><strong>32</strong></td>
+          </tr>
+          <tr>
+            <td><strong>accumulation_steps</strong></td>
+            <td>累积多少个 batch 的梯度才更新一次权重</td>
+            <td><strong>8</strong></td>
+          </tr>
+          <tr>
+            <td><strong>step</strong> (forward+backward 一次)</td>
+            <td>一次前向 + 反向, 不一定更新权重</td>
+            <td>一次处理 32 × 512 = 16,384 token</td>
+          </tr>
+          <tr>
+            <td><strong>optimizer step</strong> (权重更新一次)</td>
+            <td>真正 <code>optimizer.step()</code> 调用</td>
+            <td>每 8 个 step 才一次</td>
+          </tr>
+          <tr>
+            <td><strong>effective batch</strong> (有效批大小)</td>
+            <td><code>batch_size × accumulation_steps × num_gpus</code></td>
+            <td>32 × 8 × 1 = <strong>256 条样本 / 131K token</strong></td>
+          </tr>
+          <tr>
+            <td><strong>epoch</strong></td>
+            <td>完整过一遍整个数据集</td>
+            <td>1 epoch ≈ 4.2M / 32 / 8 = <strong>16k 次权重更新</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4>② 数据流: 从 100GB 文件到一次 forward</h4>
+
+      <pre class="tree"><code>┌─────────────────────────────────────────────────────────────────────┐
+│  磁盘上: 100GB 文本 (pretrain.jsonl, 假设 30亿 token, 1亿条样本)      │
+└─────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 ▼  ① PyTorch DataLoader 流式读 (1 worker)
+┌─────────────────────────────────────────────────────────────────────┐
+│  PretrainDataset.__getitem__(i) 每次返回一条:                         │
+│    text = json.loads(line)["text"]                                  │
+│    ids  = tokenizer.encode(text)[:512] + pad                        │
+│    X    = ids[:-1]   shape (511,)    int64                          │
+│    Y    = ids[1:]    shape (511,)    int64                          │
+│    mask = (ids != pad_id)[1:]                                       │
+└─────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 ▼  ② DataLoader 把 32 条样本拼成一个 batch
+┌─────────────────────────────────────────────────────────────────────┐
+│  Batch (32, 511)  int64                                              │
+│  ┌────────────────────────────────────────────┐                     │
+│  │ X:    32 条 × 511 token                   │                     │
+│  │ Y:    32 条 × 511 标签                    │                     │
+│  │ mask: 32 条 × 511 0/1                     │                     │
+│  └────────────────────────────────────────────┘                     │
+│                                                                      │
+│  这 32 条样本完全无关 (来自 jsonl 不同行)                              │
+│  但 GPU 把它们当成一个张量并行计算                                    │
+└─────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 ▼  ③ 喂给模型一次 forward
+┌─────────────────────────────────────────────────────────────────────┐
+│  model(X) → logits  shape (32, 511, 6400)                            │
+│                                                                      │
+│  也就是说: 一个 batch 内的 32 × 511 = 16,352 个位置                   │
+│           <strong>每一个位置</strong>都同时被预测了下一 token                          │
+└─────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 ▼  ④ 计算 loss (16,352 个 (predict, target) 对)
+┌─────────────────────────────────────────────────────────────────────┐
+│  loss = CrossEntropy(logits.reshape(-1, 6400), Y.reshape(-1))        │
+│  loss = (loss * mask).sum() / mask.sum()   ← 屏蔽 padding             │
+│                                                                      │
+│  这个 loss 是 <strong>16,352 个位置的平均 cross-entropy</strong>                        │
+└─────────────────────────────────────────────────────────────────────┘</code></pre>
+
+      <h4>③ 关键洞察 ①: <u>一个 batch 内所有位置同时学习</u></h4>
+
+      <p>这是初学者最容易误解的点。<strong>不是"句子从左到右一个 token 一个 token 学"</strong>, 而是:</p>
+
+      <ul class="bullets">
+        <li>一个 batch (32 条 × 511 位置 = 16,352 个位置)</li>
+        <li>每个位置都有自己的 (X, Y) 对: X = 前缀, Y = 下一 token</li>
+        <li>这 16,352 个 (X→Y) 预测<strong>在一次 forward 里同时算完</strong>(因果掩码保证每个位置只看到自己之前的)</li>
+        <li>loss 是 16,352 个位置的<em>平均</em>, 不是一个一个累加</li>
+      </ul>
+
+      <p>这就是 Transformer 比 RNN 训练快的根本原因 — 一句 N 个 token 的句子, RNN 要 N 次 forward, Transformer 只要 1 次。</p>
+
+      <h4>④ 关键洞察 ②: <u>不是每个 batch 都更新权重</u></h4>
+
+      <p>这就是 <code>--accumulation_steps 8</code> 的意义。看 train_pretrain.py 真实代码:</p>
+
+      <pre><code class="language-python"># trainer/train_pretrain.py (节选)
+for step, (X, Y, loss_mask) in enumerate(loader, start=1):
+    # ① 一次 forward + backward (会累积梯度到 .grad)
+    with autocast_ctx:
+        res = model(X)
+        loss = loss_fct(res.logits.view(-1, vocab_size), Y.view(-1)).view(Y.size())
+        loss = (loss * loss_mask).sum() / loss_mask.sum()
+        loss += res.aux_loss
+        loss = loss / args.accumulation_steps    # ⚠️ 缩小 loss
+                                                  # 因为要累 N 次才 step
+
+    scaler.scale(loss).backward()                 # 累积梯度到 .grad
+
+    # ② 累积到 accumulation_steps 次, 才真正 step
+    if (step + 1) % args.accumulation_steps == 0:
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+        scaler.step(optimizer)                     # ⚡ 真正更新权重
+        scaler.update()
+        optimizer.zero_grad(set_to_none=True)      # 清掉累积的梯度
+        torch.cuda.empty_cache()</code></pre>
+
+      <p>用时间轴看清楚:</p>
+
+      <pre class="tree"><code>step 1: batch 1   → forward → backward (.grad 累积)        权重不变
+step 2: batch 2   → forward → backward (.grad 继续累积)    权重不变
+step 3: batch 3   → forward → backward (.grad 继续累积)    权重不变
+step 4: batch 4   → forward → backward (.grad 继续累积)    权重不变
+step 5: batch 5   → forward → backward (.grad 继续累积)    权重不变
+step 6: batch 6   → forward → backward (.grad 继续累积)    权重不变
+step 7: batch 7   → forward → backward (.grad 继续累积)    权重不变
+<strong>step 8: batch 8   → forward → backward → optimizer.step() ⚡ 权重更新!</strong>
+                    ↑
+                    用 8 个 batch 的总梯度 (相当于一个 8× 大 batch)
+
+step 9: batch 9   → forward → backward (.grad 重新累积)    权重不变
+...
+step 16: batch 16 → forward → backward → optimizer.step() ⚡ 权重更新!</code></pre>
+
+      <p><strong>等价于</strong>: 用 batch_size=256 (32×8) 训练, 但显存只占 batch_size=32 的量。</p>
+
+      <h4>⑤ 关键洞察 ③: <u>大多数样本只见过 1 次</u></h4>
+
+      <p>用真实数字算: 100GB 文本 (30B token), 默认配置 1 epoch:</p>
+
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>计算</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>数据集总 token 数</td><td>100GB × 0.3 (1B token ≈ 3.3GB)</td><td>~30B token</td></tr>
+          <tr><td>数据集总样本数</td><td>30B / 512 (每条 ≤ 512 token)</td><td>~58M 条</td></tr>
+          <tr><td>一个 batch 处理 token</td><td>32 × 512</td><td>16,384 token</td></tr>
+          <tr><td>有效 batch 处理 token</td><td>16,384 × 8</td><td>131,072 token (~128K)</td></tr>
+          <tr><td>1 epoch 多少次 forward</td><td>30B / 16,384</td><td>~1.8M 次 forward</td></tr>
+          <tr><td><strong>1 epoch 多少次权重更新</strong></td><td>1.8M / 8</td><td><strong>~230,000 次 optimizer.step()</strong></td></tr>
+          <tr><td>单 H100 (~400 token/s) 1 epoch 耗时</td><td>30B / 400 / 86400</td><td>~21 天</td></tr>
+          <tr><td>8× H100 1 epoch 耗时</td><td>21 / 8 × 1.2 (通信开销)</td><td><strong>~3 天</strong></td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>关键</strong>: <code>--epochs 1</code> 意味着<strong>每条样本只被见过 1 次</strong>。对 26M 小模型, 重要事实可能记不住 (这就是为什么直接问"中国的首都"会答非所问)。对大模型 (>1B), 1 epoch 通常也够。</p>
+
+      <h4>⑥ 一图看清完整训练流程</h4>
+
+      <pre class="tree"><code>┌──────────────────────────────────────────────────────────────────────┐
+│ 100GB / 30B token 数据集                                              │
+│  ┌──────────────────────────────────────────────────────────────┐    │
+│  │ 1 epoch = 把整个数据集过一遍 = ~1.8M batches                  │    │
+│  │  ┌────────────────────────────────────────────────────────┐  │    │
+│  │  │ 1 effective batch = 8 micro batches = ~230K steps/epoch │  │    │
+│  │  │  ┌──────────────────────────────────────────────────┐  │  │    │
+│  │  │  │ 1 micro batch = 32 samples × 511 positions         │  │  │    │
+│  │  │  │   = 16,352 个 (predict next, target) 对             │  │  │    │
+│  │  │  │                                                    │  │  │    │
+│  │  │  │   forward → 算 16,352 个位置的 logits              │  │  │    │
+│  │  │  │   loss    → 16,352 个 cross-entropy 的平均         │  │  │    │
+│  │  │  │   backward → 梯度累积到 .grad (不更新权重!)          │  │  │    │
+│  │  │  └──────────────────────────────────────────────────┘  │  │    │
+│  │  │   每 8 个 micro batch:                                  │  │    │
+│  │  │   optimizer.step() ⚡ 真正更新权重 (一次 AdamW step)    │  │    │
+│  │  └────────────────────────────────────────────────────────┘  │    │
+│  │   1 epoch 走完 → loss 通常从 9 降到 ~2.5                     │    │
+│  └──────────────────────────────────────────────────────────────┘    │
+└──────────────────────────────────────────────────────────────────────┘</code></pre>
+
+      <h4>⑦ 为什么不一条一条更新权重？</h4>
+
+      <p>理论上可以 (设 <code>batch_size=1 accumulation_steps=1</code>), 但有 3 个致命问题:</p>
+
+      <table class="data-table">
+        <thead><tr><th>问题</th><th>原因</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>GPU 利用率极低</strong></td>
+            <td>1 条样本只能用 GPU 几个 SM, 其他 100+ 个 SM 闲置. 训练慢 30-50×</td>
+          </tr>
+          <tr>
+            <td><strong>梯度噪声大</strong></td>
+            <td>单样本梯度方差很大, 优化器跑得抖. 大 batch 是天然降噪</td>
+          </tr>
+          <tr>
+            <td><strong>无法用 AdamW 的优势</strong></td>
+            <td>AdamW 靠估算梯度的一阶/二阶矩, 单样本根本估不准</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p>实践经验: batch_size × accumulation_steps × num_gpus 建议在 <strong>256-1024 之间</strong>。LLaMA-3 用 4M token 的 batch (=2048 samples × 2048 token), Qwen-2 用 16M token 的 batch。</p>
+
+      <h4>⑧ 长样本怎么办？ 超过 max_seq_len 的会被截断</h4>
+
+      <p>如果 jsonl 里某条 <code>{"text": ...}</code> 长 4000 token, max_seq_len=512:</p>
+
+      <pre><code class="language-python"># dataset/lm_dataset.py PretrainDataset.__getitem__
+encoding = self.tokenizer(
+    str(sample['text']),
+    max_length=self.max_length,
+    padding='max_length',
+    truncation=True,    # ⚠️ 直接截断到前 512 个 token, 后面丢掉!
+    return_tensors='pt'
+)</code></pre>
+
+      <p><strong>后面 3,488 个 token 就这样被丢了</strong>。所以:</p>
+      <ul class="bullets">
+        <li>训长文档建议提前把文档<em>切块</em> + 加 <code>&lt;s&gt;...&lt;/s&gt;</code> 分隔符再喂</li>
+        <li>或者把 <code>max_seq_len</code> 加大 (但显存平方涨)</li>
+        <li>或者用<strong>滑动窗口</strong>切分 (overlap 50 token 保留上下文)</li>
+      </ul>
+
+      <h4>⑨ §17.1.5 真实训练演示 vs 真实预训练</h4>
+
+      <p>§17.1.5 用 30 步把一句话<em>过拟合</em>到模型上, 跟真实预训练有几个本质区别:</p>
+
+      <table class="data-table">
+        <thead><tr><th></th><th>§17.1.5 演示</th><th>真实预训练</th></tr></thead>
+        <tbody>
+          <tr><td>数据量</td><td>1 条样本</td><td>5800 万条样本</td></tr>
+          <tr><td>同一样本被见次数</td><td>30 次 (反复梯度更新)</td><td><strong>1 次</strong></td></tr>
+          <tr><td>学习率</td><td>1e-3 (激进, 故意过拟合)</td><td>5e-4 (温和) + 余弦退火</td></tr>
+          <tr><td>累积步数</td><td>1 (每步更新)</td><td>8 (有效 batch 256)</td></tr>
+          <tr><td>训完模型</td><td>能完美记住这一句</td><td>能"理解"语言规律, 但不一定记住每个具体事实</td></tr>
+          <tr><td>类比</td><td>临时抱佛脚背一道题</td><td>读完整本教科书</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>这就是"中国的首都"答非所问的根因</strong>: 真实预训练中, "中国的首都是北京"这句话可能只出现 几十次/一百次, 而且每次更新只贡献全部 16K token 中的几个位置的梯度. 26M 模型容量有限, 这种零散信息很容易被其他训练样本"覆盖"。</p>
+
+      <h4>⑩ 一张表对比 minimind 各阶段的训练规模</h4>
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>阶段</th><th>数据量</th><th>batch_size</th><th>accum</th>
+            <th>有效 batch</th><th>步数 (1 epoch)</th><th>3090 时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>pretrain</td><td>1.5GB / 1.5B tok</td><td>32</td><td>8</td><td>256</td><td>~12k step</td><td>~1.1h</td></tr>
+          <tr><td>full_sft</td><td>1.2GB / 1B tok</td><td>16</td><td>1</td><td>16</td><td>~63k step</td><td>~1h</td></tr>
+          <tr><td>lora</td><td>1MB / 1M tok</td><td>32</td><td>1</td><td>32</td><td>~30k step (50 ep)</td><td>~1h</td></tr>
+          <tr><td>dpo</td><td>54MB / 54M tok</td><td>4</td><td>1</td><td>4</td><td>~13k step</td><td>~6h</td></tr>
+          <tr><td>ppo</td><td>24MB / 24M tok</td><td>2</td><td>1</td><td>2</td><td>~12k step</td><td>~8h</td></tr>
+        </tbody>
+      </table>
+
+      <p>规律: <strong>预训练 batch 大 (要快速过数据), 后训练 batch 小 (要精细控制)</strong>。</p>
+
+      <div class="callout note">
+        <strong>🎯 总结 — 100GB 长文本的训练流程:</strong>
+        <ol class="bullets">
+          <li>数据流式读取 → tokenizer 截断到 512 token → 32 条拼成一个 batch (16K token)</li>
+          <li>一次 forward 同时算 batch 内<strong>所有 16,352 个位置</strong>的下一 token 预测 (因果掩码保证)</li>
+          <li>backward 累积梯度到 .grad, <strong>不立即更新权重</strong></li>
+          <li>每 8 个 batch (累积到 131K token 的梯度) 做一次 <code>optimizer.step()</code> ⚡ 真正更新权重</li>
+          <li>1 epoch 跑完 = 走完所有 5800 万条样本 = 大约 230,000 次权重更新</li>
+          <li><strong>大多数样本只见过 1 次</strong> — 这是为什么 26M 模型记不住具体事实</li>
+          <li>真实预训练 ≠ §17.1.5 的"过拟合一句话", 后者只是教学演示</li>
+        </ol>
       </div>
     </section>
 
