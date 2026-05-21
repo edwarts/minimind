@@ -5603,41 +5603,107 @@ python eval_llm.py --weight reason</code></pre>
     <section id="resource-planning" class="section">
       <h2><span class="num">14.9</span> 💰 真实算账: 600 H100 unit + RTX PRO 6000 该怎么花?</h2>
 
-      <p>真实读者问题: "我有 Colab H100 + RTX PRO 6000 + 600 训练 unit, 选 (A) 用 Qwen-9B 做 LoRA, 还是 (B) 把 minimind 扩到 1.5B 从零训?"</p>
+      <p>真实读者问题: "我有 Colab G4 + 本地 RTX PRO 6000 + 600 训练 unit, 选 (A) 用 Qwen-9B 做 LoRA, 还是 (B) 把 minimind 扩到 1.5B 从零训?"</p>
 
       <p>这一节用<strong>真实数字</strong>把两个方案算清楚, 然后给一个组合最优解。</p>
 
       <h3 id="resource-budget">14.9.1 你的预算到底有多大?</h3>
 
+      <h4>Colab GPU 等级速查 (2025 实测)</h4>
+
       <table class="data-table">
-        <thead><tr><th>资源</th><th>消耗速率</th><th>能跑多久</th><th>用法</th></tr></thead>
+        <thead><tr><th>Colab 选项</th><th>实际是哪张卡</th><th>VRAM</th><th>BF16 算力</th><th>FP8 算力</th><th>消耗速率</th><th>600 unit 能跑</th></tr></thead>
         <tbody>
-          <tr><td>Colab Pro+ 600 unit (H100 高级 GPU)</td><td>~9.5 unit/h</td><td>~63 小时</td><td>云端短时高算力</td></tr>
-          <tr><td>Colab Pro+ 600 unit (A100/L4 中级)</td><td>~5-6 unit/h</td><td>~100-120 小时</td><td>云端中等算力</td></tr>
-          <tr><td>本地 RTX PRO 6000 (96GB)</td><td>0 unit (永久)</td><td>无限</td><td><strong>主力工作站</strong></td></tr>
+          <tr><td>T4 (免费)</td><td>Tesla T4</td><td>16 GB</td><td>65 TFLOPS</td><td>—</td><td>~2 unit/h</td><td>300h</td></tr>
+          <tr><td>L4</td><td>NVIDIA L4</td><td>24 GB</td><td>121 TFLOPS</td><td>242 (sparse)</td><td>~4.8 unit/h</td><td>~125h</td></tr>
+          <tr><td>A100</td><td>A100 SXM4</td><td>40 GB</td><td>312 TFLOPS</td><td>—</td><td>~9.5 unit/h</td><td>~63h</td></tr>
+          <tr style="background:rgba(20,184,166,.08)"><td><strong>G4 ⭐</strong></td><td><strong>RTX PRO 6000 Blackwell</strong></td><td><strong>96 GB</strong></td><td>252 TFLOPS</td><td>500 TFLOPS</td><td><strong>~10 unit/h</strong></td><td><strong>~60h</strong></td></tr>
+          <tr><td>H100</td><td>H100 SXM5</td><td>80 GB</td><td>989 TFLOPS</td><td>1979 TFLOPS</td><td>~13 unit/h</td><td>~46h</td></tr>
         </tbody>
       </table>
 
-      <p><strong>关键认识</strong>: RTX PRO 6000 是<u>免费时间</u>, Colab H100 是<u>付费时间</u>。
-        应该把<strong>能在 PRO 6000 上跑的全部放本地</strong>, 只把<strong>需要更高算力</strong>的扔到 Colab。</p>
+      <div class="callout note">
+        <strong>💡 G4 (Colab) = RTX PRO 6000 Blackwell 的关键发现:</strong>
+        <ul class="bullets">
+          <li><strong>96 GB VRAM</strong> 比 H100 (80 GB) 更大 — 适合"装不下的工作"</li>
+          <li>BF16 算力 252 TF, 大约是 H100 的 <strong>1/4</strong> — 训得慢</li>
+          <li>FP8 算力 500 TF (Blackwell 原生), 大约是 H100 BF16 的 <strong>1/2</strong> — 慢但能装大</li>
+          <li>消耗 ~10 unit/h, 比 H100 的 13 unit/h <strong>更省 unit</strong></li>
+          <li><strong>本地 RTX PRO 6000 + Colab G4 = 你有两张相同的卡</strong>, 一张永久免费, 一张云端 60h</li>
+        </ul>
+      </div>
+
+      <h4>你的真实资源</h4>
+
+      <table class="data-table">
+        <thead><tr><th>资源</th><th>消耗</th><th>能跑多久</th><th>用法</th></tr></thead>
+        <tbody>
+          <tr><td>本地 RTX PRO 6000</td><td>0 unit (永久)</td><td>无限</td><td><strong>主力工作站</strong> · 调试 · 学习 · 长时实验</td></tr>
+          <tr><td>Colab G4 (RTX PRO 6000)</td><td>~10 unit/h</td><td>~60 小时</td><td>云端"第二台同型卡" · 并行训练 · 备份</td></tr>
+          <tr><td>Colab H100 (可选)</td><td>~13 unit/h</td><td>~46 小时</td><td>只用在<u>compute-bound</u>急任务</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>关键认识 (修正版)</strong>: 你其实有<strong>两张 RTX PRO 6000</strong> — 本地 (免费) + Colab G4 (付费). 这是一个非常理想的组合, 因为:</p>
+      <ul class="bullets">
+        <li>两张同型号 GPU = 实验<strong>可重现性 100%</strong> (本地调好的脚本上 Colab 不用改超参)</li>
+        <li>96GB VRAM 解锁 <strong>memory-bound 任务</strong>: 长上下文 SFT (8K-16K), 13B 模型 QLoRA, 大 batch 训练</li>
+        <li>本地负责"反复修改"的实验, Colab 负责"沉默跑完"的长时训练</li>
+        <li>H100 只在<strong>真的需要 4× 加速</strong>时才用 (从零预训 / 大数据量)</li>
+      </ul>
 
       <h3 id="resource-option-a">14.9.2 方案 A: Qwen-7B/9B 做 LoRA</h3>
 
-      <h4>真实账本 (Qwen-2.5-7B + QLoRA r=16, 8 个 target_modules)</h4>
+      <h4>真实账本 (Qwen-2.5-7B + QLoRA r=16, 7 个 target_modules)</h4>
 
       <table class="data-table">
         <thead><tr><th>项目</th><th>数字</th></tr></thead>
         <tbody>
           <tr><td>主模型权重 (4bit QLoRA)</td><td>~4 GB</td></tr>
           <tr><td>LoRA 可训参数</td><td>~40M (~0.57%)</td></tr>
-          <tr><td>训练显存</td><td>~12 GB (含激活)</td></tr>
-          <tr><td>H100 单卡能装</td><td>✅ 不到 16% 占用</td></tr>
-          <tr><td>RTX PRO 6000 能装</td><td>✅ 完全没问题</td></tr>
-          <tr><td>5万条 SFT 数据 (~25M token, 1 epoch)</td><td>H100 <strong>10-12 小时</strong> · ~100 unit</td></tr>
-          <tr><td>10万条 SFT (~50M token)</td><td>H100 <strong>20 小时</strong> · ~190 unit</td></tr>
-          <tr><td>SFT + DPO 完整对齐</td><td>~280 unit</td></tr>
+          <tr><td>训练显存 (seq=1024, batch=4)</td><td>~12 GB (含激活)</td></tr>
+          <tr><td>训练显存 (seq=4096, batch=8) ← G4/PRO 6000 解锁</td><td>~40 GB</td></tr>
         </tbody>
       </table>
+
+      <h4>三张卡的训练时间对比 (5 万条 SFT, ~25M token, 1 epoch)</h4>
+
+      <table class="data-table">
+        <thead><tr><th>GPU</th><th>配置</th><th>用时</th><th>unit 消耗</th><th>评价</th></tr></thead>
+        <tbody>
+          <tr><td>本地 RTX PRO 6000 BF16</td><td>seq=1024, batch=4×4</td><td>~24 小时</td><td>0 ✅</td><td>最便宜, 慢但免费</td></tr>
+          <tr><td>本地 RTX PRO 6000 FP8</td><td>seq=1024, batch=4×4</td><td>~14 小时</td><td>0 ✅</td><td>启用 FP8 推理快很多</td></tr>
+          <tr style="background:rgba(20,184,166,.08)"><td><strong>Colab G4 BF16</strong></td><td>seq=1024, batch=4×4</td><td>~24 小时</td><td><strong>~240 unit</strong></td><td>跟本地一样, 但远程跑不占本地</td></tr>
+          <tr style="background:rgba(20,184,166,.08)"><td><strong>Colab G4 FP8</strong></td><td>seq=1024, batch=4×4</td><td>~14 小时</td><td><strong>~140 unit</strong></td><td>FP8 路径性价比最高 ⭐</td></tr>
+          <tr><td>Colab G4 BF16</td><td>seq=4096, batch=8 ← 大 batch</td><td>~18 小时</td><td>~180 unit</td><td>96GB 装大 batch 摊薄 IO</td></tr>
+          <tr><td>Colab H100 BF16</td><td>seq=1024, batch=4×4</td><td>~6 小时</td><td>~78 unit</td><td>最快, 但贵 5×</td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>结论</strong>: 5 万条 SFT, <strong>Colab G4 FP8 (~140 unit) 是最佳选择</strong> — 比 H100 慢 2.3 倍但便宜 2.4 倍, 净省 unit。</p>
+
+      <h4>更大规模的实验账本</h4>
+
+      <table class="data-table">
+        <thead><tr><th>任务</th><th>本地 PRO 6000 BF16</th><th>Colab G4 FP8</th><th>Colab H100 BF16</th></tr></thead>
+        <tbody>
+          <tr><td>5 万条 SFT (25M tok)</td><td>24h / 0 unit</td><td>14h / 140 unit</td><td>6h / 78 unit</td></tr>
+          <tr><td>10 万条 SFT (50M tok)</td><td>48h / 0 unit</td><td>28h / 280 unit</td><td>12h / 156 unit</td></tr>
+          <tr><td>20 万条 SFT (100M tok)</td><td>96h / 0 unit</td><td>56h / 560 unit ⚠️</td><td>24h / 312 unit</td></tr>
+          <tr><td>SFT + DPO 全流程</td><td>72h / 0 unit</td><td>40h / 400 unit</td><td>18h / 234 unit</td></tr>
+          <tr><td>Qwen-9B QLoRA (vs 7B)</td><td>×1.3 时间</td><td>×1.3 时间</td><td>×1.3 时间</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <strong>🎯 G4 最大优势 — 96GB 解锁的工作:</strong>
+        <ul class="bullets">
+          <li><strong>13B QLoRA</strong> 全套训练 (H100 80GB 边缘, G4 96GB 舒服)</li>
+          <li><strong>长上下文 SFT</strong>: seq_len 8K-16K 大 batch (H100 装得吃力)</li>
+          <li><strong>多 LoRA 并行</strong>: 同时加载 5-10 个 adapter 比较 (内存敏感任务)</li>
+          <li><strong>9B 模型 BF16 全量 SFT</strong>: 96GB 能装下完整 9B + Adam state</li>
+        </ul>
+      </div>
 
       <h4>方案 A 的优势 / 劣势</h4>
 
@@ -5668,16 +5734,18 @@ python eval_llm.py --weight reason</code></pre>
 # 总参数: ~1.17 B</code></pre>
 
       <table class="data-table">
-        <thead><tr><th>项目</th><th>计算</th><th>结果</th></tr></thead>
+        <thead><tr><th>GPU</th><th>BF16 / FP8 算力</th><th>有效算力 (MFU)</th><th>预训时间 (24B tok)</th><th>unit 消耗</th></tr></thead>
         <tbody>
-          <tr><td>参数量</td><td>—</td><td>1.17 B</td></tr>
-          <tr><td>Chinchilla token 需求</td><td>1.17B × 20</td><td>~24 B token</td></tr>
-          <tr><td>训练 FLOPs</td><td>6 × 1.17B × 24B</td><td>1.68 × 10²⁰</td></tr>
-          <tr><td>单 H100 effective</td><td>989 TFLOPS × 50% MFU</td><td>495 TFLOPS</td></tr>
-          <tr><td>训练时间</td><td>1.68e20 / 4.95e14</td><td><strong>~94 小时</strong></td></tr>
-          <tr><td>消耗 Colab unit</td><td>94 × 9.5</td><td><strong>~893 unit</strong> ⚠️</td></tr>
+          <tr><td>本地 RTX PRO 6000 BF16</td><td>252 / 500 TF</td><td>76 TF (MFU 30%)</td><td>~610 小时</td><td>0 (但要 25 天) ⚠️</td></tr>
+          <tr><td>本地 RTX PRO 6000 FP8</td><td>252 / 500 TF</td><td>125 TF (MFU 25%)</td><td>~370 小时</td><td>0 (但要 15 天) ⚠️</td></tr>
+          <tr style="background:rgba(245,158,11,.05)"><td>Colab G4 FP8</td><td>同上</td><td>125 TF</td><td>~370 小时</td><td><strong>~3700 unit</strong> 🚫 远超 600</td></tr>
+          <tr><td>Colab H100 BF16</td><td>989 / 1979 TF</td><td>495 TF (MFU 50%)</td><td>~94 小时</td><td>~1220 unit 🚫 超 600</td></tr>
+          <tr><td>Colab H100 FP8</td><td>同上</td><td>693 TF (MFU 35%)</td><td>~67 小时</td><td>~870 unit 🚫 仍超</td></tr>
         </tbody>
       </table>
+
+      <p><strong>关键结论:</strong> 单 GPU 训 1.5B Chinchilla, 所有方案都吃光预算 + 远超 600 unit。
+        <strong>本地 PRO 6000 跑 25 天 (FP8 15 天)</strong> 虽然 0 unit, 但电费 + 25 天独占 GPU 本身就是巨大隐性成本。</p>
 
       <div class="callout warn">
         <strong>⚠️ 方案 B 单纯预训练就吃光配额 (893 &gt; 600)</strong>, SFT / DPO / RLHF 全没钱。
@@ -5705,50 +5773,99 @@ python eval_llm.py --weight reason</code></pre>
 
       <p>结论: 即使减配, 1.5B 从零训需要 ≥ 380 unit, 留给后训练只有 220 unit。性价比依然不如方案 A。</p>
 
-      <h3 id="resource-recommended">14.9.4 ⭐ 我的推荐: 分 3 阶段组合方案</h3>
+      <h3 id="resource-recommended">14.9.4 ⭐ 我的推荐: G4 优先的 4 阶段组合方案</h3>
 
-      <pre class="tree"><code><span class="tree-key">阶段 1</span> (用 0 unit, 全在 RTX PRO 6000): 学 minimind 全栈
-   时长: 1-2 天
+      <p>核心洞察: 你<u>两张 RTX PRO 6000 同型号卡</u> (本地 + Colab G4), 加偶尔的 H100 高速选项。
+        最优策略是<strong>双卡并行 + 阶段化</strong>。</p>
+
+      <pre class="tree"><code><span class="tree-key">阶段 1</span> (0 unit, 本地 PRO 6000): minimind 全栈学习
+   时长: 1-2 天 (晚上挂着跑)
    做什么:
      • 路径 A: pretrain (1.1h) + sft_mini (1h) → 跑通基础
-     • 玩 §17.1.5 真实学习演示 (5 分钟看模型学会一句话)
-     • 玩 §17.5 注意力追踪 (5 分钟看 hidden state 演化)
-     • 玩 §17.3 词表浏览器 + §17.3.4 词表扩展 (10 分钟)
+     • 玩 §17.1.5 真实学习演示 + §17.5 注意力追踪
+     • 玩 §17.3 词表浏览器 + §17.3.4 词表扩展
      • 训 lora_identity / lora_medical (1h)
-   目的: 把教程 §3-§17 的所有原理用真实代码跑通
-   产出: 对 LLM 的"内部机制"有真实感 (而不是看博客)
+     • 选做: minimind-350M 从零训 (RTX PRO 6000 FP8, ~4 天本地挂)
+   目的: 把教程 §3-§17 原理用真实代码跑通
+   产出: 对 LLM 内部机制有真实感
 
-<span class="tree-key">阶段 2</span> (用 ~300 unit, Colab H100): Qwen-7B + LoRA 做能用产品
-   时长: 30 小时 / 285 unit
+<span class="tree-key">阶段 2</span> (~140 unit, Colab G4 FP8): Qwen-7B QLoRA SFT
+   时长: 14 小时
    做什么:
-     • 拿你的领域数据 (金融 / 物理 / 自定义) 做 SFT LoRA
-     • 用 5万-10万 条数据训 2-3 轮
-     • 加 DPO 阶段做偏好对齐
-   产出: 一个真正能用的 7B 领域助手
+     • 把准备好的领域数据 (金融 / 物理 / 自定义) 喂 Qwen-7B
+     • QLoRA r=16, 5 万条 SFT, FP8 精度
+   产出: 一个能用的 7B 领域助手 LoRA (~80MB adapter)
 
-<span class="tree-key">阶段 3</span> (用剩余 ~300 unit, Colab H100): 高阶探索 (3 选 1)
-   3a. 在 Qwen-7B 上训多 LoRA 适配器
-       (金融 LoRA + 医学 LoRA + 代码 LoRA, 推理时动态切换)
-       ~100 unit/个 × 3 = 300 unit
-   3b. 训 minimind-350M 完整 pipeline (Pretrain 10B + SFT + DPO)
-       ~150 unit, 学到"中等规模训练"的实战经验
-   3c. 用 RTX PRO 6000 跑 minimind-1B 续训 (从已有 pretrain_512 起步)
-       0 unit (本地), 但要 3-5 天
+<span class="tree-key">阶段 3</span> (~140 unit, Colab G4): DPO 偏好对齐 + 评测
+   时长: 14 小时
+   做什么:
+     • 上一阶段 SFT LoRA + 自整理的 chosen/rejected 对
+     • DPO 训练 (beta=0.1, lr 极低)
+     • 加各种推理评测 (用本地推理跑 benchmark)
+   产出: 对齐过的 SFT+DPO 双重训练 LoRA
 
-   总用 unit: ~600 unit  ✅ 完美打满预算</code></pre>
+<span class="tree-key">阶段 4</span> (~300 unit 剩余, 3 选 1): 高阶探索
 
-      <h3 id="resource-why-combo">14.9.5 为什么组合方案最划算?</h3>
+   <strong>4a. ⭐ 推荐: 多领域 LoRA 适配器矩阵</strong> (~270 unit)
+       同一 Qwen-7B 上训 3 个不同领域 LoRA (金融/医学/代码)
+       Colab G4 FP8: 14h × 3 = 42h × 10 unit/h = 420 unit
+       变体: 同领域不同 rank (r=8/16/32) 做消融实验
+
+   <strong>4b. Qwen-9B QLoRA + 长上下文 SFT</strong> (~200 unit)
+       96GB G4 装得下 9B + seq_len 8K, H100 80GB 装不下
+       是 G4 相对 H100 的核心场景
+
+   <strong>4c. 真敢从头训: minimind-350M Chinchilla</strong> (~200 unit)
+       配置 hidden=1024, layers=24, Chinchilla 7B token
+       Colab G4 FP8: ~20h × 10 = 200 unit
+       学到完整"从零训练" 的工程经验
+
+   <strong>4d. 兜底: 本地 PRO 6000 跑 minimind-1B 续训</strong> (0 unit)
+       从 pretrain_512.pth 起步加 5B token, ~3 天本地挂
+
+总 unit 消耗: ~580 unit (留 20 unit 应急) ✅
+H100 留作"急任务" 备用 (从未启用就更好)</code></pre>
+
+      <h4>双卡并行的具体做法</h4>
+
+      <p>因为本地 PRO 6000 和 Colab G4 是<strong>同型号</strong>, 你可以这样:</p>
+
+      <pre><code class="language-text">本地 PRO 6000 (并行)              Colab G4 (并行)
+─────────────────────             ───────────────
+跑 minimind 实验 / 调试            跑 Qwen-7B 长时 SFT
+                                    (这种动辄 14-28h 的)
+反复改超参 / 调代码
+                                  当本地实验定型后, 把 .py
+推理 / 评测 Colab 训出的 LoRA      上传到 Colab 用 G4 跑长时间</code></pre>
+
+      <p><strong>核心技巧</strong>: 因为两张卡相同, 本地调好的训练脚本搬到 Colab 不用改任何超参 (batch / seq_len / accum 都通用)。<strong>不会出现"本地能跑 Colab 装不下"</strong>的坑。</p>
+
+      <h3 id="resource-why-combo">14.9.5 为什么 G4 组合方案最划算?</h3>
 
       <table class="data-table">
-        <thead><tr><th>对比项</th><th>纯方案 A</th><th>纯方案 B</th><th>组合方案 ⭐</th></tr></thead>
+        <thead><tr><th>对比项</th><th>纯方案 A (H100)</th><th>纯方案 B (G4 训 1.5B)</th><th>G4 组合方案 ⭐</th></tr></thead>
         <tbody>
-          <tr><td>学到 minimind 原理</td><td>❌ 完全没学</td><td>✅ 学到</td><td>✅ 学到 (阶段 1)</td></tr>
-          <tr><td>产出能用的产品</td><td>✅ 有</td><td>❌ 1.5B 比 Qwen 差</td><td>✅ 有 (阶段 2)</td></tr>
-          <tr><td>训完模型质量</td><td>Qwen-7B 级</td><td>不如 Qwen 远</td><td>Qwen-7B 级</td></tr>
-          <tr><td>unit 消耗</td><td>~300 unit</td><td>~893 unit (超)</td><td>~600 unit (打满)</td></tr>
-          <tr><td>预算余量</td><td>多 300 闲置</td><td>不够</td><td>正好</td></tr>
-          <tr><td>本地 PRO 6000 利用</td><td>低 (闲置)</td><td>低 (用不上)</td><td>高 (阶段 1+3c)</td></tr>
-          <tr><td>学习深度</td><td>浅 (LoRA only)</td><td>深但成本高</td><td>深+实用</td></tr>
+          <tr><td>学到 minimind 原理</td><td>❌</td><td>✅</td><td>✅ (阶段 1)</td></tr>
+          <tr><td>产出能用的产品</td><td>✅ Qwen-7B 级</td><td>❌ 不如 Qwen</td><td>✅ Qwen-7B 级 (阶段 2+3)</td></tr>
+          <tr><td>unit 消耗</td><td>~280 unit (H100)</td><td>~3700 unit (超 6×!)</td><td>~580 unit (G4 优先) ✅</td></tr>
+          <tr><td>本地 PRO 6000 利用</td><td>低</td><td>本地训 25 天</td><td>高 (阶段 1 + 调试)</td></tr>
+          <tr><td>能否做 9B / 长上下文</td><td>有限 (80GB)</td><td>—</td><td>✅ G4 96GB 解锁</td></tr>
+          <tr><td>能否做多 LoRA</td><td>可以但贵</td><td>—</td><td>✅ G4 FP8 性价比 2.4×</td></tr>
+          <tr><td>学习深度</td><td>浅</td><td>深但回报低</td><td>深 + 实用 + 多实验</td></tr>
+        </tbody>
+      </table>
+
+      <h4>G4 vs H100 选哪个跑哪个? 决策矩阵</h4>
+
+      <table class="data-table">
+        <thead><tr><th>任务特点</th><th>用 G4</th><th>用 H100</th><th>原因</th></tr></thead>
+        <tbody>
+          <tr><td>QLoRA SFT (memory-bound)</td><td>✅ 推荐</td><td>可以但贵</td><td>G4 FP8 慢 2.3× 但便宜 2.4×, 净省 unit</td></tr>
+          <tr><td>9B+ 模型 / seq=8K+ 长上下文</td><td>✅ 必须</td><td>装不下 (80GB)</td><td>96GB 是 G4 杀手锏</td></tr>
+          <tr><td>多 LoRA 同时加载 / 评测</td><td>✅ 推荐</td><td>装不下</td><td>5-10 个 adapter 一起跑</td></tr>
+          <tr><td>从零预训 (compute-bound)</td><td>慢 3-4×</td><td>✅ 推荐</td><td>H100 BF16 4× 快, 此时省时间更重要</td></tr>
+          <tr><td>急任务 / 演示 / debug 反馈</td><td>慢</td><td>✅ 推荐</td><td>H100 让 iteration 快 4×</td></tr>
+          <tr><td>大数据吞吐 (10B+ token)</td><td>耗时长</td><td>✅ 推荐</td><td>H100 HBM 带宽更高, IO 不卡</td></tr>
         </tbody>
       </table>
 
@@ -5821,13 +5938,32 @@ model.save_pretrained("./qwen7b-sft-lora")
       <h3 id="resource-final">14.9.7 最终决策清单</h3>
 
       <div class="callout">
-        <strong>🎯 一句话答案:</strong> <strong>组合方案 — RTX PRO 6000 学 minimind 全栈 (0 unit), Colab H100 做 Qwen-7B/9B LoRA (300 unit), 剩余 300 unit 做高阶实验。</strong>
+        <strong>🎯 一句话答案 (G4 修正版):</strong> <strong>本地 PRO 6000 跑 minimind 学习 (0 unit), Colab G4 FP8 跑所有 Qwen LoRA/SFT/DPO 训练 (~580 unit), H100 留着备用不动。</strong>
         <ul class="bullets">
-          <li>纯方案 A 浪费学习机会 (产品有了但不懂原理)</li>
-          <li>纯方案 B 浪费 unit (训出来不如 Qwen)</li>
-          <li>组合方案两个都拿到, unit 正好打满</li>
+          <li>G4 = RTX PRO 6000 = 跟本地<u>同型号</u>, 96GB 显存解锁 9B 全套 + 长上下文场景</li>
+          <li>G4 FP8 比 H100 BF16 <strong>慢 2.3× 但便宜 2.4×</strong> — SFT 任务净省 unit</li>
+          <li>双卡并行: 本地调试 + Colab 沉默长跑, 同型号脚本不用改</li>
+          <li>H100 只在 compute-bound (从零预训 / 急任务 / debug) 时才用</li>
+          <li>从零训 minimind-1.5B: <u>所有方案都超预算</u>, 别做</li>
         </ul>
       </div>
+
+      <h4>实操速记卡 (打印贴显示器)</h4>
+
+      <pre class="tree"><code>┌────────────────────────────────────────────────────────────────┐
+│ 我要做什么?              │  用哪张卡?         │  预计消耗        │
+├────────────────────────┼───────────────────┼─────────────────┤
+│ minimind 学习           │  本地 PRO 6000    │  0 unit         │
+│ minimind 26M 全 pipeline│  本地 PRO 6000    │  0 unit, 几小时  │
+│ minimind 350M 从零      │  本地 / G4 FP8    │  0 / 200 unit   │
+│ Qwen-7B QLoRA SFT       │  Colab G4 FP8     │  140 unit/批    │
+│ Qwen-9B QLoRA SFT       │  Colab G4 FP8     │  180 unit/批    │
+│ 长上下文 SFT (8K)       │  Colab G4 BF16    │  180 unit/批    │
+│ DPO 偏好对齐            │  Colab G4 FP8     │  140 unit       │
+│ 多 LoRA 评测            │  Colab G4         │  100 unit       │
+│ 急任务 / 演示          │  Colab H100      │  78 unit/批     │
+│ 从零训 1.5B+            │  ❌ 都别做       │  超预算         │
+└────────────────────────────────────────────────────────────────┘</code></pre>
 
       <h4>什么时候才该单独选方案 B (从零训 1.5B)?</h4>
 
