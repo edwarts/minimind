@@ -100,6 +100,7 @@
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a></li>
       <li><a href="#dataset-path-planning">🗺️ 14.8 数据集训练路径规划</a></li>
+      <li><a href="#resource-planning">💰 14.9 Colab + PRO 6000 资源规划</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#params">⚙️ 15.5 训练参数全表</a></li>
       <li><a href="#e2e">🎬 17. 端到端 E2E 演示</a>
@@ -5596,6 +5597,258 @@ python eval_llm.py --weight reason</code></pre>
           <li>剩下 8.4GB sft_2048 / 7.1GB sft_512 / 5.3GB sft_1024 短期内用不到, 可以先放着或者删 (反正能再下)</li>
         </ol>
       </div>
+    </section>
+
+    <!-- ============== Section 14.9: 资源规划 (Colab H100 + RTX PRO 6000) ============== -->
+    <section id="resource-planning" class="section">
+      <h2><span class="num">14.9</span> 💰 真实算账: 600 H100 unit + RTX PRO 6000 该怎么花?</h2>
+
+      <p>真实读者问题: "我有 Colab H100 + RTX PRO 6000 + 600 训练 unit, 选 (A) 用 Qwen-9B 做 LoRA, 还是 (B) 把 minimind 扩到 1.5B 从零训?"</p>
+
+      <p>这一节用<strong>真实数字</strong>把两个方案算清楚, 然后给一个组合最优解。</p>
+
+      <h3 id="resource-budget">14.9.1 你的预算到底有多大?</h3>
+
+      <table class="data-table">
+        <thead><tr><th>资源</th><th>消耗速率</th><th>能跑多久</th><th>用法</th></tr></thead>
+        <tbody>
+          <tr><td>Colab Pro+ 600 unit (H100 高级 GPU)</td><td>~9.5 unit/h</td><td>~63 小时</td><td>云端短时高算力</td></tr>
+          <tr><td>Colab Pro+ 600 unit (A100/L4 中级)</td><td>~5-6 unit/h</td><td>~100-120 小时</td><td>云端中等算力</td></tr>
+          <tr><td>本地 RTX PRO 6000 (96GB)</td><td>0 unit (永久)</td><td>无限</td><td><strong>主力工作站</strong></td></tr>
+        </tbody>
+      </table>
+
+      <p><strong>关键认识</strong>: RTX PRO 6000 是<u>免费时间</u>, Colab H100 是<u>付费时间</u>。
+        应该把<strong>能在 PRO 6000 上跑的全部放本地</strong>, 只把<strong>需要更高算力</strong>的扔到 Colab。</p>
+
+      <h3 id="resource-option-a">14.9.2 方案 A: Qwen-7B/9B 做 LoRA</h3>
+
+      <h4>真实账本 (Qwen-2.5-7B + QLoRA r=16, 8 个 target_modules)</h4>
+
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>数字</th></tr></thead>
+        <tbody>
+          <tr><td>主模型权重 (4bit QLoRA)</td><td>~4 GB</td></tr>
+          <tr><td>LoRA 可训参数</td><td>~40M (~0.57%)</td></tr>
+          <tr><td>训练显存</td><td>~12 GB (含激活)</td></tr>
+          <tr><td>H100 单卡能装</td><td>✅ 不到 16% 占用</td></tr>
+          <tr><td>RTX PRO 6000 能装</td><td>✅ 完全没问题</td></tr>
+          <tr><td>5万条 SFT 数据 (~25M token, 1 epoch)</td><td>H100 <strong>10-12 小时</strong> · ~100 unit</td></tr>
+          <tr><td>10万条 SFT (~50M token)</td><td>H100 <strong>20 小时</strong> · ~190 unit</td></tr>
+          <tr><td>SFT + DPO 完整对齐</td><td>~280 unit</td></tr>
+        </tbody>
+      </table>
+
+      <h4>方案 A 的优势 / 劣势</h4>
+
+      <table class="data-table">
+        <thead><tr><th>✅ 优势</th><th>❌ 劣势</th></tr></thead>
+        <tbody>
+          <tr><td>起点强 — Qwen-7B 已经是当前最好的开源中英基座之一</td><td>学不到 minimind 的底层细节 — LoRA 只是个小补丁</td></tr>
+          <tr><td>训练快 — 同等数据下比从零训快 50×</td><td>完全黑盒 — 看不到 7B 模型内部 attention 怎么变化</td></tr>
+          <tr><td>显存友好 — QLoRA 在 24GB 卡都能跑</td><td>不能用 §17.1.5 / §17.5 这些 minimind 专属工具</td></tr>
+          <tr><td>训完就有"能用的产品"</td><td>无法走通完整的"从随机权重到能聊天" pipeline</td></tr>
+          <tr><td>多次实验 — 600 unit 可以反复调超参</td><td>学到的东西更多是"工程实操", 不是"原理"</td></tr>
+        </tbody>
+      </table>
+
+      <h3 id="resource-option-b">14.9.3 方案 B: minimind 扩到 1.5B 从零训</h3>
+
+      <h4>真实账本 (minimind-1.5B 配置, 见 §17.4.2)</h4>
+
+      <pre><code class="language-python">config = MiniMindConfig(
+    hidden_size           = 2048,
+    num_hidden_layers     = 22,
+    num_attention_heads   = 16,
+    num_key_value_heads   = 4,
+    intermediate_size     = 5632,
+    vocab_size            = 32000,   # ⚠️ 需重训 tokenizer
+    max_position_embeddings = 8192,
+)
+# 总参数: ~1.17 B</code></pre>
+
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>计算</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>参数量</td><td>—</td><td>1.17 B</td></tr>
+          <tr><td>Chinchilla token 需求</td><td>1.17B × 20</td><td>~24 B token</td></tr>
+          <tr><td>训练 FLOPs</td><td>6 × 1.17B × 24B</td><td>1.68 × 10²⁰</td></tr>
+          <tr><td>单 H100 effective</td><td>989 TFLOPS × 50% MFU</td><td>495 TFLOPS</td></tr>
+          <tr><td>训练时间</td><td>1.68e20 / 4.95e14</td><td><strong>~94 小时</strong></td></tr>
+          <tr><td>消耗 Colab unit</td><td>94 × 9.5</td><td><strong>~893 unit</strong> ⚠️</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <strong>⚠️ 方案 B 单纯预训练就吃光配额 (893 &gt; 600)</strong>, SFT / DPO / RLHF 全没钱。
+        而且 1.5B 从零训的<strong>模型质量远不如 Qwen-7B</strong>:
+        <ul class="bullets">
+          <li>数据规模差 100× (24B vs Qwen 9T tokens)</li>
+          <li>训练时长差 10× (~100h vs ~1000h)</li>
+          <li>工程优化差 (你没有 LLaMA-3 的 3 阶段课程 + 数据混合 + 退火)</li>
+          <li>架构不变 — 唯一不变的只是 Transformer 结构</li>
+        </ul>
+      </div>
+
+      <h4>"减配版" 方案 B (放弃 Chinchilla, 训 10B token)</h4>
+
+      <p>如果不追求 Chinchilla 最优, 只训 10B token 的次优模型:</p>
+
+      <table class="data-table">
+        <thead><tr><th>token 量</th><th>H100 时间</th><th>unit 消耗</th><th>模型质量</th></tr></thead>
+        <tbody>
+          <tr><td>10 B (~42% Chinchilla)</td><td>~40 h</td><td>~380 unit</td><td>⚠️ 欠拟合, 接近 GPT-2 small (124M) 水平</td></tr>
+          <tr><td>5 B (~21% Chinchilla)</td><td>~20 h</td><td>~190 unit</td><td>❌ 严重欠拟合, 接近"会语法但不懂事实"</td></tr>
+          <tr><td>2 B</td><td>~8 h</td><td>~76 unit</td><td>❌ 几乎没用</td></tr>
+        </tbody>
+      </table>
+
+      <p>结论: 即使减配, 1.5B 从零训需要 ≥ 380 unit, 留给后训练只有 220 unit。性价比依然不如方案 A。</p>
+
+      <h3 id="resource-recommended">14.9.4 ⭐ 我的推荐: 分 3 阶段组合方案</h3>
+
+      <pre class="tree"><code><span class="tree-key">阶段 1</span> (用 0 unit, 全在 RTX PRO 6000): 学 minimind 全栈
+   时长: 1-2 天
+   做什么:
+     • 路径 A: pretrain (1.1h) + sft_mini (1h) → 跑通基础
+     • 玩 §17.1.5 真实学习演示 (5 分钟看模型学会一句话)
+     • 玩 §17.5 注意力追踪 (5 分钟看 hidden state 演化)
+     • 玩 §17.3 词表浏览器 + §17.3.4 词表扩展 (10 分钟)
+     • 训 lora_identity / lora_medical (1h)
+   目的: 把教程 §3-§17 的所有原理用真实代码跑通
+   产出: 对 LLM 的"内部机制"有真实感 (而不是看博客)
+
+<span class="tree-key">阶段 2</span> (用 ~300 unit, Colab H100): Qwen-7B + LoRA 做能用产品
+   时长: 30 小时 / 285 unit
+   做什么:
+     • 拿你的领域数据 (金融 / 物理 / 自定义) 做 SFT LoRA
+     • 用 5万-10万 条数据训 2-3 轮
+     • 加 DPO 阶段做偏好对齐
+   产出: 一个真正能用的 7B 领域助手
+
+<span class="tree-key">阶段 3</span> (用剩余 ~300 unit, Colab H100): 高阶探索 (3 选 1)
+   3a. 在 Qwen-7B 上训多 LoRA 适配器
+       (金融 LoRA + 医学 LoRA + 代码 LoRA, 推理时动态切换)
+       ~100 unit/个 × 3 = 300 unit
+   3b. 训 minimind-350M 完整 pipeline (Pretrain 10B + SFT + DPO)
+       ~150 unit, 学到"中等规模训练"的实战经验
+   3c. 用 RTX PRO 6000 跑 minimind-1B 续训 (从已有 pretrain_512 起步)
+       0 unit (本地), 但要 3-5 天
+
+   总用 unit: ~600 unit  ✅ 完美打满预算</code></pre>
+
+      <h3 id="resource-why-combo">14.9.5 为什么组合方案最划算?</h3>
+
+      <table class="data-table">
+        <thead><tr><th>对比项</th><th>纯方案 A</th><th>纯方案 B</th><th>组合方案 ⭐</th></tr></thead>
+        <tbody>
+          <tr><td>学到 minimind 原理</td><td>❌ 完全没学</td><td>✅ 学到</td><td>✅ 学到 (阶段 1)</td></tr>
+          <tr><td>产出能用的产品</td><td>✅ 有</td><td>❌ 1.5B 比 Qwen 差</td><td>✅ 有 (阶段 2)</td></tr>
+          <tr><td>训完模型质量</td><td>Qwen-7B 级</td><td>不如 Qwen 远</td><td>Qwen-7B 级</td></tr>
+          <tr><td>unit 消耗</td><td>~300 unit</td><td>~893 unit (超)</td><td>~600 unit (打满)</td></tr>
+          <tr><td>预算余量</td><td>多 300 闲置</td><td>不够</td><td>正好</td></tr>
+          <tr><td>本地 PRO 6000 利用</td><td>低 (闲置)</td><td>低 (用不上)</td><td>高 (阶段 1+3c)</td></tr>
+          <tr><td>学习深度</td><td>浅 (LoRA only)</td><td>深但成本高</td><td>深+实用</td></tr>
+        </tbody>
+      </table>
+
+      <h3 id="resource-execution">14.9.6 阶段 2 具体怎么做 (Qwen-7B + QLoRA, Colab notebook)</h3>
+
+      <pre><code class="language-python"># Colab 新 notebook, runtime 切到 H100
+!pip install -q peft bitsandbytes accelerate transformers datasets trl
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from trl import SFTTrainer
+
+MODEL = "Qwen/Qwen2.5-7B"   # 或 "Qwen/Qwen3-9B" 看发布
+tokenizer = AutoTokenizer.from_pretrained(MODEL)
+
+# QLoRA: 4bit 量化加载主模型
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_compute_dtype=torch.bfloat16,
+    bnb_4bit_use_double_quant=True,
+)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL, quantization_config=bnb, device_map="auto", torch_dtype=torch.bfloat16
+)
+model = prepare_model_for_kbit_training(model)
+
+# LoRA 配置
+peft_config = LoraConfig(
+    r=16, lora_alpha=32,
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
+                     "gate_proj", "up_proj", "down_proj"],
+    lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
+)
+model = get_peft_model(model, peft_config)
+model.print_trainable_parameters()
+# trainable params: 40M / 7B = 0.57%
+
+# 用你的 SFT 数据 (可以是 minimind 格式的 jsonl)
+# 上传你的 dataset/sft_mini_512.jsonl 到 Colab
+from datasets import load_dataset
+ds = load_dataset("json", data_files="sft_mini_512.jsonl", split="train")
+# 把 minimind 的 conversations 格式映射到 Qwen ChatML
+def format_example(example):
+    return {"text": tokenizer.apply_chat_template(
+        example["conversations"], tokenize=False, add_generation_prompt=False
+    )}
+ds = ds.map(format_example)
+
+trainer = SFTTrainer(
+    model=model, tokenizer=tokenizer, train_dataset=ds,
+    dataset_text_field="text", max_seq_length=1024,
+    args=transformers.TrainingArguments(
+        per_device_train_batch_size=4,
+        gradient_accumulation_steps=4,
+        learning_rate=2e-4, warmup_steps=50,
+        num_train_epochs=2, bf16=True,
+        logging_steps=20, save_steps=500,
+        output_dir="./qwen7b-lora-sft",
+    ),
+)
+trainer.train()
+# 5 万条 sft_mini_512 → ~10-12 小时 → ~95 unit
+
+# 训完导出 LoRA
+model.save_pretrained("./qwen7b-sft-lora")
+# 把 lora adapter (~80MB) 下载到本地 PRO 6000 推理用</code></pre>
+
+      <h3 id="resource-final">14.9.7 最终决策清单</h3>
+
+      <div class="callout">
+        <strong>🎯 一句话答案:</strong> <strong>组合方案 — RTX PRO 6000 学 minimind 全栈 (0 unit), Colab H100 做 Qwen-7B/9B LoRA (300 unit), 剩余 300 unit 做高阶实验。</strong>
+        <ul class="bullets">
+          <li>纯方案 A 浪费学习机会 (产品有了但不懂原理)</li>
+          <li>纯方案 B 浪费 unit (训出来不如 Qwen)</li>
+          <li>组合方案两个都拿到, unit 正好打满</li>
+        </ul>
+      </div>
+
+      <h4>什么时候才该单独选方案 B (从零训 1.5B)?</h4>
+
+      <ul class="bullets">
+        <li>研究新架构 (改 MLA / 改 RoPE 变体 / 改 attention pattern), 必须从零</li>
+        <li>研究小语种 (Qwen 不擅长的语言), 现有大模型用不上</li>
+        <li>研究 scaling law / 训练动力学, 需要自己跑出 loss 曲线</li>
+        <li>有更多算力 (2-4× H100 持续可用) + 不在乎 ROI, 纯学习目的</li>
+      </ul>
+
+      <p>普通学习场景, 上面三个条件都不成立, <strong>不要单选 B</strong>。</p>
+
+      <h4>如果坚持要训 1.5B, 怎么花 600 unit 最省?</h4>
+
+      <ol class="bullets">
+        <li>放弃 Chinchilla, 只训 5-10B token (省到 380 unit 内)</li>
+        <li>不重训 tokenizer (用 minimind 的 6400 表), 省准备时间</li>
+        <li>预训只用 1 个数据源 (e.g. FineWeb-Edu sample-10BT), 不混合</li>
+        <li>SFT/DPO 全部放本地 PRO 6000 (省 ~150 unit)</li>
+        <li>留 200 unit 应急 (训坏了重跑)</li>
+      </ol>
     </section>
 
     <!-- ============== Section 15: 命令速查 ============== -->
