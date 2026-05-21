@@ -68,6 +68,7 @@
           <li><a href="#pretrain-data-engineering">🔬 6.5 预训练数据工程 (扩数据)</a></li>
           <li><a href="#pretrain-real-world-recipe">🌐 6.6 FineWeb 配方: 训 4B/9B 够不够</a></li>
           <li><a href="#pretrain-batch-flow">🔬 6.7 Batch/Accum/Step 全流程</a></li>
+          <li><a href="#three-datasets">🌟 6.8 三大数据集训练账本 (FineWeb/SkyPile/OpenR1)</a></li>
         </ul>
       </li>
       <li><a href="#sft">💬 7. 步骤③：SFT</a></li>
@@ -3456,6 +3457,375 @@ encoding = self.tokenizer(
           <li><strong>大多数样本只见过 1 次</strong> — 这是为什么 26M 模型记不住具体事实</li>
           <li>真实预训练 ≠ §17.1.5 的"过拟合一句话", 后者只是教学演示</li>
         </ol>
+      </div>
+    </section>
+
+    <!-- ============== Section 6.8: 三个真实数据集训练账本 ============== -->
+    <section id="three-datasets" class="section">
+      <h2><span class="num">6.8</span> 🌟 三个真实数据集的完整训练账本 (FineWeb / SkyPile / OpenR1)</h2>
+
+      <p>"100GB 文本"太抽象。下面用三个<strong>真实的主流数据集</strong> + minimind 默认配置, 一笔一笔算清楚训练时数据到底怎么走、要多久、需要什么 batch 配置。</p>
+
+      <h3 id="three-datasets-overview">6.8.1 三个数据集真实数字对比</h3>
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th></th>
+            <th>📘 FineWeb-Edu sample-100BT</th>
+            <th>📗 SkyPile-150B</th>
+            <th>🧠 OpenR1-Math-220k</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>类型</td>
+            <td>英文 web (教育过滤)</td>
+            <td>中文 web (Skywork 出品)</td>
+            <td>数学题 + R1 思维链</td>
+          </tr>
+          <tr>
+            <td>文件大小</td>
+            <td>~500 GB</td>
+            <td><strong>620 GB</strong></td>
+            <td>12.6 GB</td>
+          </tr>
+          <tr>
+            <td>总 token 数</td>
+            <td><strong>100 B</strong></td>
+            <td><strong>150 B</strong></td>
+            <td>~5.5 B</td>
+          </tr>
+          <tr>
+            <td>样本条数</td>
+            <td>~148M 行</td>
+            <td>1.76M 行</td>
+            <td>450K 行 (220K 题 × 2-4 解)</td>
+          </tr>
+          <tr>
+            <td>平均 token / 样本</td>
+            <td>~675 (网页段)</td>
+            <td><strong>~85K (整网页)</strong></td>
+            <td>~10K (含 think 链)</td>
+          </tr>
+          <tr>
+            <td>典型用途</td>
+            <td>预训练 (英文为主)</td>
+            <td>预训练 (中文为主)</td>
+            <td>R1 风格推理 SFT</td>
+          </tr>
+          <tr>
+            <td>HuggingFace 路径</td>
+            <td><code>HuggingFaceFW/fineweb-edu</code></td>
+            <td><code>Skywork/SkyPile-150B</code></td>
+            <td><code>open-r1/OpenR1-Math-220k</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout note">
+        <strong>三个数据集的差异决定了训练配置完全不同:</strong>
+        <ul class="bullets">
+          <li>FineWeb-Edu 每行短 (~675 tok), 适合 max_seq_len=512, 大 batch 快速过</li>
+          <li>SkyPile 每行超长 (~85K tok), 必须<strong>切块</strong>不然 99% 内容被截断丢掉</li>
+          <li>OpenR1 中等长 (~10K tok), 必须 max_seq_len=2048~4096 否则 think 链被截断</li>
+        </ul>
+      </div>
+
+      <h3 id="three-datasets-fineweb">6.8.2 📘 案例 A: FineWeb-Edu sample-100BT → 训 minimind-Small (26M)</h3>
+
+      <h4>真实样本长什么样</h4>
+      <pre><code class="language-json">// fineweb-edu/sample-100BT 一行
+{
+  "text": "Photosynthesis is the process by which plants convert sunlight into chemical energy. The basic equation can be written as: 6CO2 + 6H2O + light → C6H12O6 + 6O2. This reaction occurs in the chloroplasts...",
+  "id": "&lt;urn:uuid:abc123&gt;",
+  "dump": "CC-MAIN-2024-30",
+  "url": "https://example.edu/biology/photosynthesis",
+  "language": "en",
+  "language_score": 0.9876,
+  "token_count": 543
+}</code></pre>
+      <p>大多数样本 200-1500 token, 平均 675。一段教育/百科类英文文本。</p>
+
+      <h4>训练账本</h4>
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>计算</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>总 token</td><td>(数据集给定)</td><td>100 B</td></tr>
+          <tr><td>max_seq_len</td><td>(minimind 默认)</td><td>512</td></tr>
+          <tr><td>截断丢失</td><td>675 平均 vs 512 上限 → 约 24% 内容被截</td><td>约 24% 丢</td></tr>
+          <tr><td>有效 token</td><td>100B × 0.76</td><td>~76 B</td></tr>
+          <tr><td>batch_size × accum</td><td>32 × 8</td><td>有效 batch 256 序列</td></tr>
+          <tr><td>每个 optimizer.step() 处理</td><td>256 × 512</td><td>131K token</td></tr>
+          <tr><td>1 epoch optimizer.step 次数</td><td>76B / 131K</td><td><strong>~580,000 次</strong></td></tr>
+          <tr><td>1× H100 时间 (400 tok/s/单卡 实测)</td><td>76B / 400 / 86400</td><td>~22 天</td></tr>
+          <tr><td>8× H100 (Chinchilla, 26M 远超推荐)</td><td>22 / 8 × 1.2</td><td>~3.3 天</td></tr>
+          <tr><td>1× 3090 (~70 tok/s)</td><td>76B / 70 / 86400</td><td>~125 天</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <strong>⚠️ Chinchilla 警告:</strong> minimind-Small (26M) 的 Chinchilla 最优数据量只需要 520M token。
+        用 100B token 训 26M 模型是 <strong>200× 过度</strong> — loss 会早早收敛, 后面纯浪费 GPU。
+        正确做法: 用 <code>sample-10BT</code> 甚至更小, 或者把模型放大到 4B (Chinchilla 80B 匹配 100B 数据)。
+      </div>
+
+      <h4>命令</h4>
+      <pre><code class="language-bash"># 1. 拉数据 (streaming 模式, 边读边训)
+. .\learning\activate.ps1
+cd learning
+python enrich_pretrain_data.py --source fineweb_edu_100B `
+    --target-size-gb 50 `
+    --output ../dataset/pretrain_fineweb.jsonl
+
+# 2. 训练
+cd ../trainer
+python train_pretrain.py --data_path ../dataset/pretrain_fineweb.jsonl `
+    --batch_size 32 --accumulation_steps 8</code></pre>
+
+      <h3 id="three-datasets-skypile">6.8.3 📗 案例 B: SkyPile-150B → 中文预训练</h3>
+
+      <h4>真实样本长什么样 (注意, 一条是<strong>整篇网页</strong>)</h4>
+      <pre><code class="language-json">// SkyPile-150B 一行 (典型情况)
+{
+  "text": "深度学习是机器学习的一个分支, 它通过模拟人脑神经网络的工作方式来学习数据中的模式...\n\n卷积神经网络 (CNN) 是深度学习中的重要架构之一, 主要用于图像处理任务. CNN 的核心思想是利用卷积核提取局部特征...\n\n[继续几万字关于深度学习的科普内容]..."
+}</code></pre>
+      <p>SkyPile 一行 ≈ 一整篇网页/文章, <strong>平均 85,000 token</strong>! 远超 max_seq_len=512。</p>
+
+      <h4>关键问题: 长样本怎么办?</h4>
+
+      <p>如果直接喂给 minimind <code>PretrainDataset</code>, 它会 <code>truncation=True</code> 截到前 512 token, 丢掉后面 99.4% 内容。这是个严重问题!</p>
+
+      <h4>正确做法: 切块 + 用 <code>&lt;s&gt;...&lt;/s&gt;</code> 拼接</h4>
+
+      <pre><code class="language-python"># 推荐预处理脚本: 把 SkyPile 每条切成多个 ~480 token 块
+import json
+from transformers import AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained('./model')
+MAX_BLOCK = 480   # 留点余量给 <s>...</s>
+
+with open('SkyPile-150B/raw.jsonl', 'r') as fin, \
+     open('dataset/skypile_chunked.jsonl', 'w') as fout:
+    for line in fin:
+        text = json.loads(line)['text']
+        ids = tokenizer.encode(text, add_special_tokens=False)
+        # 切成 480-token 的连续块
+        for i in range(0, len(ids), MAX_BLOCK):
+            chunk = ids[i:i + MAX_BLOCK]
+            if len(chunk) < 50:   # 太短的尾巴扔掉
+                continue
+            chunk_text = tokenizer.decode(chunk)
+            fout.write(json.dumps({
+                "text": f"&lt;s&gt;{chunk_text}&lt;/s&gt;"
+            }, ensure_ascii=False) + '\n')</code></pre>
+
+      <p>切完后: 150B token / 480 ≈ <strong>312M 行 短样本</strong>, 总大小不变还是 ~620GB。</p>
+
+      <h4>训练账本</h4>
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>原始 SkyPile (不切)</th><th>切块后</th></tr></thead>
+        <tbody>
+          <tr><td>样本数</td><td>1.76M 行</td><td>~312M 行</td></tr>
+          <tr><td>每行平均 token</td><td>85K (大部分浪费)</td><td>~480 (高效)</td></tr>
+          <tr><td>1 epoch 处理 token</td><td>1.76M × 512 = 0.9B (其余截断丢)</td><td><strong>150B 全部</strong></td></tr>
+          <tr><td>有效利用率</td><td><strong>0.6%</strong> 😱</td><td>100% ✅</td></tr>
+        </tbody>
+      </table>
+
+      <p>切完之后, 训练账本就和 FineWeb 类似:</p>
+
+      <pre class="tree"><code>有效数据: 150 B token (切块后 100% 利用)
+配置:    batch=32, accum=8, max_seq_len=512
+有效 batch: 256 序列 × 512 = 131K token/step
+总 step:  150B / 131K = 1.14M 次 optimizer.step()
+1× H100:   ~32 天
+8× H100:   ~4.5 天
+1× 3090:   ~180 天 (不现实)</code></pre>
+
+      <h3 id="three-datasets-openr1">6.8.4 🧠 案例 C: OpenR1-Math-220k → 训 R1 风格推理</h3>
+
+      <h4>真实样本长什么样 (注意 think 标签)</h4>
+      <pre><code class="language-json">// OpenR1-Math-220k 一行
+{
+  "problem": "If 3x + 7 = 22, what is x?",
+  "solution": "x = 5",
+  "messages": [{
+    "role": "user",
+    "content": "If 3x + 7 = 22, what is x?"
+  }, {
+    "role": "assistant",
+    "content": "&lt;think&gt;\nLet me solve this step by step.\nFirst, I need to isolate x. Subtract 7 from both sides:\n3x + 7 - 7 = 22 - 7\n3x = 15\nNow divide both sides by 3:\nx = 15 / 3\nx = 5\n\nLet me verify: 3(5) + 7 = 15 + 7 = 22 ✓\n&lt;/think&gt;\n&lt;answer&gt;x = 5&lt;/answer&gt;"
+  }],
+  "source": "OpenR1-Math",
+  "verified": true
+}</code></pre>
+      <p>关键: <code>&lt;think&gt;</code> 内含 R1 模型的完整推理过程, 通常 2000-15000 token。</p>
+
+      <h4>训练账本</h4>
+      <table class="data-table">
+        <thead><tr><th>项目</th><th>计算</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>总 token</td><td>(估算)</td><td>~5.5 B</td></tr>
+          <tr><td>样本数</td><td>(数据集给定)</td><td>450K</td></tr>
+          <tr><td>平均 token/样本</td><td>5.5B / 450K</td><td>~12K</td></tr>
+          <tr><td>max_seq_len 必须设</td><td>否则 think 链被截</td><td><strong>≥ 2048</strong></td></tr>
+          <tr><td>显存代价 (512 → 2048)</td><td>attention O(L²)</td><td>显存涨 16× 😱</td></tr>
+          <tr><td>必须用更小 batch</td><td>2048 长上下文</td><td>batch=8, accum=4 (= 32 序列)</td></tr>
+          <tr><td>每 step token</td><td>8 × 2048</td><td>16K token/step</td></tr>
+          <tr><td>每 optimizer.step token</td><td>16K × 4</td><td>64K token</td></tr>
+          <tr><td>1 epoch step 次数</td><td>5.5B / 64K</td><td>~86K 次</td></tr>
+          <tr><td>1× 3090 (~70 tok/s 但长 seq 减半)</td><td>5.5B / 35 / 86400</td><td>~1.8 天</td></tr>
+          <tr><td>1× 4090 (~165 tok/s 长 seq 减半)</td><td>5.5B / 80</td><td>~20 小时</td></tr>
+        </tbody>
+      </table>
+
+      <h4>关键差别: 这是 SFT 不是 Pretrain</h4>
+
+      <p>OpenR1 是带<strong>问答对话</strong>的数据, 不能用 <code>train_pretrain.py</code> (它当裸文本接龙训)。必须用 <code>train_distill_reason.py</code> 或扩展 <code>train_full_sft.py</code>:</p>
+
+      <pre><code class="language-bash">cd trainer
+python train_distill_reason.py \
+    --data_path ../dataset/openr1_math.jsonl \
+    --from_weight full_sft \
+    --max_seq_len 2048 \
+    --batch_size 8 \
+    --accumulation_steps 4 \
+    --learning_rate 1e-6
+# 关键: 用 dpo 或 full_sft 作为起点, 不能从 pretrain 直接训 R1</code></pre>
+
+      <p>另外, <code>train_distill_reason.py</code> 把 <code>&lt;think&gt;</code> / <code>&lt;answer&gt;</code> 标签 token 的 loss 权重 ×10 (硬编码), 强化模型学输出结构。</p>
+
+      <h3 id="three-datasets-mix">6.8.5 🌐 混合训练: 中英双语 + 思维链</h3>
+
+      <p>真实情况你想<strong>同时</strong>用三个数据源训一个中英双语 + 推理能力的模型, 怎么配?</p>
+
+      <h4>方式 A: 分阶段 (LLaMA-3 推荐)</h4>
+
+      <pre class="tree"><code><span class="tree-key">阶段 1: 通用 web 预训练 (前 70%)</span>
+   数据: FineWeb-Edu 100B + SkyPile 50B (切块后)
+   配置: batch=32, accum=8, max_seq_len=512, lr=5e-4
+   目的: 学语言模式 + 双语能力
+   时间: 8× H100 ~7 天
+
+<span class="tree-key">阶段 2: 知识密集 (中 25%)</span>
+   数据: SkyPile 剩余 + OpenWebMath + Wikipedia
+   配置: 同上, lr=2e-4
+   目的: 注入硬核知识
+   时间: 8× H100 ~2 天
+
+<span class="tree-key">阶段 3: 退火 cooldown (末 5%)</span>
+   数据: 最高质量 (Wiki + arXiv + 教育内容)
+   配置: 同上, lr=5e-5 → 1e-6 (余弦退火)
+   目的: 让模型"定型" 到正确风格
+   时间: 8× H100 ~12 小时
+
+<span class="tree-key">阶段 4: SFT</span>
+   数据: ShareGPT / UltraChat 等对话
+   切换到 train_full_sft.py
+
+<span class="tree-key">阶段 5: R1 推理蒸馏</span>
+   数据: OpenR1-Math-220k
+   切换到 train_distill_reason.py, max_seq_len=2048</code></pre>
+
+      <h4>方式 B: 单 epoch 内交错采样 (简单粗暴)</h4>
+
+      <p>把三个数据按比例采样混在一个 DataLoader 里. 需要自定义 Sampler:</p>
+
+      <pre><code class="language-python"># 一个混合采样的简化思路
+from torch.utils.data import DataLoader, ConcatDataset, WeightedRandomSampler
+
+fineweb_ds = PretrainDataset('dataset/fineweb_chunked.jsonl', ...)
+skypile_ds = PretrainDataset('dataset/skypile_chunked.jsonl', ...)
+mixed = ConcatDataset([fineweb_ds, skypile_ds])
+
+# 权重: FineWeb 占 60%, SkyPile 占 40%
+weights = [0.6 / len(fineweb_ds)] * len(fineweb_ds) + \
+          [0.4 / len(skypile_ds)] * len(skypile_ds)
+sampler = WeightedRandomSampler(weights, num_samples=len(mixed), replacement=True)
+loader = DataLoader(mixed, batch_size=32, sampler=sampler, num_workers=4)</code></pre>
+
+      <h4>方式 C: 阶段性比例调整 (Qwen-2.5 风格)</h4>
+
+      <table class="data-table">
+        <thead><tr><th>训练进度</th><th>FineWeb %</th><th>SkyPile %</th><th>代码 %</th><th>R1 数学 %</th></tr></thead>
+        <tbody>
+          <tr><td>0% - 30%</td><td>70</td><td>20</td><td>10</td><td>0</td></tr>
+          <tr><td>30% - 60%</td><td>50</td><td>30</td><td>15</td><td>5</td></tr>
+          <tr><td>60% - 90%</td><td>40</td><td>30</td><td>20</td><td>10</td></tr>
+          <tr><td>90% - 100% (退火)</td><td>30</td><td>30</td><td>15</td><td>25</td></tr>
+        </tbody>
+      </table>
+
+      <h3 id="three-datasets-summary">6.8.6 决定 batch / seq_len / accum 的核心规则</h3>
+
+      <p>从三个案例总结出来的工程规则:</p>
+
+      <table class="data-table">
+        <thead>
+          <tr><th>数据集类型</th><th>典型样本长度</th><th>max_seq_len</th><th>batch_size</th><th>accum</th><th>注意点</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>短网页段 (FineWeb 类)</td>
+            <td>~700 token</td>
+            <td>512</td>
+            <td>32</td>
+            <td>8</td>
+            <td>截断率 ~24% 可接受</td>
+          </tr>
+          <tr>
+            <td>整篇网页/书籍 (SkyPile)</td>
+            <td>50K+ token</td>
+            <td>512 (但要预处理切块!)</td>
+            <td>32</td>
+            <td>8</td>
+            <td><strong>不切块会丢 99% 数据</strong></td>
+          </tr>
+          <tr>
+            <td>多轮对话 (ShareGPT)</td>
+            <td>2K-4K token</td>
+            <td>1024-2048</td>
+            <td>8-16</td>
+            <td>1-2</td>
+            <td>用 SFT 路径, 走 loss_mask</td>
+          </tr>
+          <tr>
+            <td>思维链 (OpenR1)</td>
+            <td>10K+ token</td>
+            <td>≥ 2048</td>
+            <td>4-8</td>
+            <td>4</td>
+            <td>显存涨 16×, batch 必须减小</td>
+          </tr>
+          <tr>
+            <td>代码 (StarCoder)</td>
+            <td>500-2K token</td>
+            <td>1024</td>
+            <td>16-32</td>
+            <td>4</td>
+            <td>repo-level 切分</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4>三个"金标准"</h4>
+
+      <ol class="bullets">
+        <li><strong>有效 batch = batch_size × accum × num_gpus, 总 token 256-1024 序列等价</strong>。这是 LLaMA-3 / Qwen-2.5 共识的甜蜜点</li>
+        <li><strong>max_seq_len 选最长样本的 70-90%</strong>, 留一点缓冲。太大浪费显存, 太小丢数据</li>
+        <li><strong>batch × max_seq_len 是显存主导变量</strong>。max_seq_len 翻倍 → 显存翻 16 倍 (attention 是 O(L²))</li>
+      </ol>
+
+      <div class="callout">
+        <strong>🎯 把这一节装进脑子:</strong>
+        <ul class="bullets">
+          <li>FineWeb-Edu: 短网页段, max_seq_len=512 够用, 适合大 batch 快速过</li>
+          <li>SkyPile: 整篇网页, <strong>必须预处理切块</strong>, 否则 99% 数据被丢</li>
+          <li>OpenR1: 含 think 链 10K token, max_seq_len 必须 ≥2048, batch 要小</li>
+          <li>混训策略: <em>分阶段</em> &gt; <em>单 epoch 交错</em>, LLaMA-3 验证有效</li>
+          <li>显存铁律: 显存 ∝ batch × seq_len² (attention 二次方), 调一个要相应调另一个</li>
+        </ul>
       </div>
     </section>
 
