@@ -100,7 +100,7 @@
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a>
         <ul>
-          <li><a href="#finance-qwen">🏦 14.7.6 Qwen-9B 金融微调 (G4)</a></li>
+          <li><a href="#finance-qwen">🏦 14.7.6 Qwen 9B 级基座金融微调 (G4)</a></li>
         </ul>
       </li>
       <li><a href="#dataset-path-planning">🗺️ 14.8 数据集训练路径规划</a></li>
@@ -5371,18 +5371,105 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
         </ul>
       </div>
 
-      <h3 id="finance-qwen">14.7.6 🏦 用 Qwen-9B + Colab G4 做金融微调 — 6 个具体任务</h3>
+      <h3 id="finance-qwen">14.7.6 🏦 用 Qwen 9B 级基座 + Colab G4 做金融微调 — 6 个具体任务</h3>
 
-      <p>你的本地 memory_lake 数据已经积累得不错 (见 §14.7.1)。配合 Colab G4 (96GB RTX PRO 6000), 完全可以做出<strong>真正能用的金融助手</strong>。不像 minimind 26M 只能"跑通 pipeline", Qwen3-8B/9B 是真正能产出价值的基座。</p>
+      <p>你的本地 memory_lake 数据已经积累得不错 (见 §14.7.1)。配合 Colab G4 (96GB RTX PRO 6000), 完全可以做出<strong>真正能用的金融助手</strong>。不像 minimind 26M 只能"跑通 pipeline", Qwen 9B 级基座是真正能产出价值的起点。</p>
 
       <p>下面给出 <strong>6 个具体可执行的微调任务</strong>, 每个都对应你 memory_lake 里某一类数据。任务按"投入产出比"从高到低排序。</p>
 
-      <h4>Qwen-9B QLoRA 基础配置 (G4 96GB 单卡)</h4>
+      <h4>🎯 Qwen 9B 级基座选型对照表</h4>
+
+      <p>"Qwen 9B" 实际指<u>~7-10B 参数</u>的 Qwen 模型, 截至 2026 年初有多个候选, 全都能在 G4 (96GB) 上 QLoRA 微调:</p>
+
+      <table class="data-table">
+        <thead>
+          <tr><th>HuggingFace ID</th><th>参数</th><th>上下文</th><th>thinking</th><th>金融场景适配度</th><th>评价</th></tr>
+        </thead>
+        <tbody>
+          <tr style="background:rgba(20,184,166,.06)">
+            <td><code>Qwen/Qwen3-8B</code></td>
+            <td>8.2B</td>
+            <td>128K</td>
+            <td>✅ 原生</td>
+            <td>⭐⭐⭐⭐⭐</td>
+            <td><strong>首选</strong> — Qwen3 是当前主力, 思考模式很适合做 R1 推理风格金融分析</td>
+          </tr>
+          <tr style="background:rgba(20,184,166,.06)">
+            <td><code>Qwen/Qwen3-8B-Base</code></td>
+            <td>8.2B</td>
+            <td>128K</td>
+            <td>否</td>
+            <td>⭐⭐⭐⭐</td>
+            <td>纯 base, 没经过 SFT/RLHF, 适合从零做你的领域 SFT (更可控)</td>
+          </tr>
+          <tr>
+            <td><code>Qwen/Qwen2.5-7B-Instruct</code></td>
+            <td>7.6B</td>
+            <td>128K</td>
+            <td>否</td>
+            <td>⭐⭐⭐⭐⭐</td>
+            <td>2024 经典款, 中英文好, 生态最完善 (TRL/unsloth/axolotl 都验证过)</td>
+          </tr>
+          <tr>
+            <td><code>Qwen/Qwen2.5-7B</code></td>
+            <td>7.6B</td>
+            <td>128K</td>
+            <td>否</td>
+            <td>⭐⭐⭐⭐</td>
+            <td>2024 base, 你想完全控制 SFT 流程时用</td>
+          </tr>
+          <tr>
+            <td><code>Qwen/Qwen2.5-Math-7B</code></td>
+            <td>7.6B</td>
+            <td>4K</td>
+            <td>否</td>
+            <td>⭐⭐⭐⭐</td>
+            <td>数学专精, 适合<u>量化策略推导 + 期权希腊字母计算</u></td>
+          </tr>
+          <tr>
+            <td><code>Qwen/Qwen2.5-Coder-7B</code></td>
+            <td>7.6B</td>
+            <td>128K</td>
+            <td>否</td>
+            <td>⭐⭐⭐</td>
+            <td>代码专精, 适合让模型写策略代码 / pandas 处理</td>
+          </tr>
+          <tr>
+            <td><code>Qwen/QwQ-32B</code></td>
+            <td>32B</td>
+            <td>32K</td>
+            <td>✅ 原生</td>
+            <td>⭐⭐⭐</td>
+            <td>推理专精 SOTA, 但 32B QLoRA 在 G4 边缘 (~22GB 主权重 + 训练显存)</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout note">
+        <strong>🎯 我对金融场景的推荐:</strong>
+        <ul class="bullets">
+          <li><strong>第一次做这套实验, 选 <code>Qwen/Qwen3-8B</code></strong> — 思考模式天然适配 LLMSmart 的"分析 → 决策"模式</li>
+          <li>如果你的数据偏向<strong>量化策略 / 衍生品估值</strong>, 可以并行训一个 <code>Qwen2.5-Math-7B</code> 的 LoRA, 对比效果</li>
+          <li>追求<strong>最大可解释性 + 极致推理质量</strong>, 上 <code>QwQ-32B</code>, 但 G4 显存吃紧, batch 必须 ≤ 2</li>
+          <li>避坑: 别用 <code>Qwen/Qwen2-7B</code> (旧版, 2024-06), 不如 Qwen2.5/Qwen3</li>
+        </ul>
+      </div>
+
+      <h4>Qwen 9B 级 QLoRA 通用配置 (G4 96GB 单卡)</h4>
 
       <pre><code class="language-python"># 通用配置 — 6 个任务都基于这个底层
+# 想换基座只改一个 BASE_MODEL 字符串即可
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from peft import LoraConfig, get_peft_model
 import torch
+
+# ★★★ 在这里换基座 ★★★
+BASE_MODEL = "Qwen/Qwen3-8B"
+# 备选:
+#   "Qwen/Qwen3-8B-Base"        — 纯 base, 你想完全控制
+#   "Qwen/Qwen2.5-7B-Instruct"  — 经典稳定, 生态最完善
+#   "Qwen/Qwen2.5-Math-7B"      — 数学/量化策略专精
+#   "Qwen/QwQ-32B"              — 推理 SOTA, G4 显存边缘
 
 bnb = BitsAndBytesConfig(
     load_in_4bit=True,
@@ -5390,14 +5477,14 @@ bnb = BitsAndBytesConfig(
     bnb_4bit_compute_dtype=torch.bfloat16,
     bnb_4bit_use_double_quant=True,
 )
-# Qwen3-8B 或 Qwen2.5-7B 都可以, G4 都装得下
 model = AutoModelForCausalLM.from_pretrained(
-    "Qwen/Qwen3-8B",                # 或 "Qwen/Qwen2.5-7B"
+    BASE_MODEL,
     quantization_config=bnb,
     device_map="auto",
     torch_dtype=torch.bfloat16,
+    trust_remote_code=True,         # Qwen 模型需要
 )
-tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3-8B")
+tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, trust_remote_code=True)
 
 peft_config = LoraConfig(
     r=16, lora_alpha=32,
@@ -5406,7 +5493,22 @@ peft_config = LoraConfig(
     lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
 )
 model = get_peft_model(model, peft_config)
-# 可训参数: ~50M (~0.6% 总参数)</code></pre>
+model.print_trainable_parameters()
+# 输出 (Qwen3-8B): trainable params ≈ 50M / 8.2B (~0.6%)</code></pre>
+
+      <h4>💾 不同基座的实际显存占用对比 (G4 96GB)</h4>
+
+      <table class="data-table">
+        <thead><tr><th>基座</th><th>4bit 主权重</th><th>训练显存 (seq=2048, batch=8)</th><th>seq=8K, batch=4</th><th>G4 状态</th></tr></thead>
+        <tbody>
+          <tr><td>Qwen3-8B</td><td>~5.0 GB</td><td>~32 GB</td><td>~50 GB</td><td>✅ 宽裕</td></tr>
+          <tr><td>Qwen2.5-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>~45 GB</td><td>✅ 宽裕</td></tr>
+          <tr><td>Qwen2.5-Math-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>—</td><td>✅ (上下文短)</td></tr>
+          <tr><td>QwQ-32B</td><td>~20 GB</td><td>~75 GB</td><td>装不下</td><td>⚠️ batch 必须 ≤ 2</td></tr>
+        </tbody>
+      </table>
+
+      <p>结论: 8B 模型在 G4 上是<strong>VRAM 富余</strong>状态, 完全可以用大 batch 加速训练。32B 反而吃紧, 不推荐除非必要。</p>
 
       <h4>📋 任务总览 (按 ROI 排序)</h4>
 
@@ -5470,7 +5572,7 @@ model = get_peft_model(model, peft_config)
 
       <h4>🥇 任务 1: 分析报告风格 SFT (最值得先做)</h4>
 
-      <p><strong>目标</strong>: 让 Qwen-9B 学会输出和你 LLMSmart 一致风格的<u>深度市场分析报告</u>。
+      <p><strong>目标</strong>: 让基座学会输出和你 LLMSmart 一致风格的<u>深度市场分析报告</u>。
         Qwen 原生写的金融分析往往是泛泛而谈, 你的 LLMSmart 格式有具体指标 + 解读 + SuperTrend 等专业要素, 这是<strong>独特价值</strong>。</p>
 
       <p>数据准备 (基于你的 <code>training_data_*.jsonl</code>):</p>
@@ -5526,7 +5628,7 @@ trainer.train()
 # 5000 条 × 3 epoch × ~1500 token = ~22.5M tokens
 # G4 FP8: ~3-4 小时 → 40 unit</code></pre>
 
-      <p><strong>产出</strong>: 一个 ~80MB LoRA, 让 Qwen-9B 写出和你 LLMSmart 同款分析风格。可以下载回本地 PRO 6000 推理。</p>
+      <p><strong>产出</strong>: 一个 ~80MB LoRA, 让基座写出和你 LLMSmart 同款分析风格。可以下载回本地 PRO 6000 推理。</p>
 
       <h4>🥈 任务 2: 交易决策 SFT (直接出可执行信号)</h4>
 
@@ -5750,8 +5852,8 @@ for ts in big['timestamp'].unique()[:1000]:
 
       <p>每个任务一个 ~80MB LoRA, 6 个共 ~500MB。本地推理时:</p>
 
-      <pre><code class="language-python"># 加载 Qwen-9B 基座 (4bit, ~5GB)
-base = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-8B", load_in_4bit=True)
+      <pre><code class="language-python"># 加载 Qwen 9B 级基座 (4bit, ~5GB) — BASE_MODEL 同上, 训练用什么推理就用什么
+base = AutoModelForCausalLM.from_pretrained(BASE_MODEL, load_in_4bit=True, trust_remote_code=True)
 
 # 动态切换 LoRA (本地 RTX PRO 6000 上推理, 不用 unit)
 from peft import PeftModel
@@ -6280,7 +6382,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from trl import SFTTrainer
 
-MODEL = "Qwen/Qwen2.5-7B"   # 或 "Qwen/Qwen3-9B" 看发布
+MODEL = "Qwen/Qwen3-8B"   # 推荐, 或 "Qwen/Qwen2.5-7B-Instruct" / "Qwen/QwQ-32B" 见 §14.7.6 选型表
 tokenizer = AutoTokenizer.from_pretrained(MODEL)
 
 # QLoRA: 4bit 量化加载主模型
