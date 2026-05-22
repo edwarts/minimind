@@ -100,7 +100,7 @@
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a>
         <ul>
-          <li><a href="#finance-qwen">🏦 14.7.6 Qwen3.5-9B / 9B 基座金融微调 (G4)</a></li>
+          <li><a href="#finance-qwen">🏦 14.7.6 Qwen3.5-9B 金融微调 (Colab G4)</a></li>
         </ul>
       </li>
       <li><a href="#dataset-path-planning">🗺️ 14.8 数据集训练路径规划</a></li>
@@ -5371,15 +5371,26 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
         </ul>
       </div>
 
-      <h3 id="finance-qwen">14.7.6 🏦 用 Qwen 9B 级基座 + Colab G4 做金融微调 — 6 个具体任务</h3>
+      <h3 id="finance-qwen">14.7.6 🏦 用 <code>Qwen/Qwen3.5-9B</code> + Colab G4 做金融微调 — 6 个具体任务</h3>
 
-      <p>你的本地 memory_lake 数据已经积累得不错 (见 §14.7.1)。配合 Colab G4 (96GB RTX PRO 6000), 完全可以做出<strong>真正能用的金融助手</strong>。不像 minimind 26M 只能"跑通 pipeline", Qwen 9B 级基座是真正能产出价值的起点。</p>
+      <p>你的本地 memory_lake 数据已经积累得不错 (见 §14.7.1)。配合 Colab G4 (96GB RTX PRO 6000), 完全可以做出<strong>真正能用的金融助手</strong>。不像 minimind 26M 只能"跑通 pipeline", Qwen3.5-9B 是真正能产出价值的起点。</p>
+
+      <div class="callout note">
+        <strong>📌 本节默认配置 (已经定型):</strong>
+        <ul class="bullets">
+          <li><strong>基座模型</strong>: <code>Qwen/Qwen3.5-9B</code> (官方 HF safetensors, 2025-Q4 SOTA)</li>
+          <li><strong>训练硬件</strong>: Colab G4 (RTX PRO 6000, 96GB)</li>
+          <li><strong>微调方式</strong>: 4bit QLoRA, r=16, target_modules="all-linear"</li>
+          <li><strong>下面 6 个任务的所有代码都基于这个组合</strong>, 不再讨论"用哪个基座"</li>
+        </ul>
+        <p style="margin-top:8px">如果你以后想换基座 (Qwen2.5-7B / QwQ-32B / 别家模型), 只需改 <code>BASE_MODEL</code> 一行。下面的选型表保留作参考。</p>
+      </div>
 
       <p>下面给出 <strong>6 个具体可执行的微调任务</strong>, 每个都对应你 memory_lake 里某一类数据。任务按"投入产出比"从高到低排序。</p>
 
-      <h4>🎯 Qwen 9B 级基座选型对照表</h4>
+      <h4>📚 (参考) Qwen 9B 级基座对照 — 我们选定 Qwen3.5-9B 的理由</h4>
 
-      <p>"Qwen 9B" 实际指<u>~7-10B 参数</u>的 Qwen 模型, 截至 2026 年初有多个候选, 全都能在 G4 (96GB) 上 QLoRA 微调:</p>
+      <p>下面是 ~7-10B 参数的 Qwen 系列候选, 全都能在 G4 (96GB) 上 QLoRA。<strong>本节选定第一行的 Qwen3.5-9B</strong>, 其他列作"什么时候考虑换基座"参考:</p>
 
       <table class="data-table">
         <thead>
@@ -5453,44 +5464,39 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
         </tbody>
       </table>
 
-      <div class="callout note">
-        <strong>🎯 我对金融场景的推荐:</strong>
+      <div class="callout">
+        <strong>✅ 我们选 <code>Qwen/Qwen3.5-9B</code> 的理由:</strong>
         <ul class="bullets">
-          <li><strong>追新求精, 选 <code>Qwen/Qwen3.5-9B</code></strong> — 2025-Q4 SOTA, hybrid 架构, 262K 原生上下文适合长财报分析</li>
-          <li><strong>稳定优先, 选 <code>Qwen/Qwen3-8B</code></strong> — 纯 Transformer, 工具链验证最充分, 失败概率最低</li>
-          <li>数据偏量化策略 / 衍生品估值, 可以并行训 <code>Qwen2.5-Math-7B</code> 的 LoRA 对比效果</li>
-          <li>追求最大可解释性, 上 <code>QwQ-32B</code>, 但 G4 显存吃紧, batch 必须 ≤ 2</li>
-          <li>避坑: 别用 <code>Qwen/Qwen2-7B</code> (旧版, 2024-06), 不如 Qwen2.5/Qwen3</li>
+          <li><strong>2025-Q4 SOTA 中文基座</strong>, 数据训练截止时间最新</li>
+          <li><strong>262K 原生上下文</strong> — 完美适合长财报 / 长 K 线序列 / 跨 symbol 分析</li>
+          <li><strong>Hybrid 架构</strong> (Gated DeltaNet + Gated Attention) — 长上下文显存效率更高</li>
+          <li><strong>原生 thinking mode</strong> — 跟 LLMSmart "分析 → 决策"模式天然契合 (任务 4 R1 推理蒸馏直接受益)</li>
+          <li><strong>多模态</strong> — 后续如果要做 K 线图截图分析, 不用换模型</li>
         </ul>
+        <p style="margin-top:8px">其他候选 (Qwen3-8B / Qwen2.5-7B / QwQ-32B) 也都能跑, 但综合金融场景的需求, Qwen3.5-9B 是最优解。</p>
       </div>
 
-      <div class="callout warn">
-        <strong>⚠️ GGUF vs Safetensors — 一个真实读者的踩坑:</strong>
+      <div class="callout note">
+        <strong>📎 参考: GGUF 量化版本 — 推理用得着, 微调用不上</strong>
         <ul class="bullets">
-          <li>社区上很多 Qwen3.5 衍生模型 (如 <a href="https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive" target="_blank">HauhauCS uncensored</a>) <strong>只发布 GGUF 量化文件</strong> (Q4/Q6/Q8/BF16.gguf)</li>
-          <li><strong>GGUF 不能直接用于 PEFT/TRL/transformers 微调</strong> — 它是 llama.cpp 的推理格式</li>
-          <li>要做 LoRA 微调必须用 <code>safetensors</code> 格式 — 即官方的 <code>Qwen/Qwen3.5-9B</code></li>
-          <li>典型工作流: <strong>用官方 safetensors 训练 LoRA → 合并 → 转 GGUF → 用 llama.cpp 部署</strong></li>
-          <li>如果你想保留某社区版本的特殊调教 (如 uncensored 行为), 那两个 LoRA 无法直接合并, 需要在<u>同样的 base safetensors</u> 上重新训</li>
+          <li>社区有很多 Qwen3.5 衍生模型 (如 <a href="https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive" target="_blank">HauhauCS uncensored</a>), 它们通常<strong>只发布 GGUF 量化文件</strong> (Q4/Q6/Q8/BF16.gguf)</li>
+          <li>GGUF 是 <strong>llama.cpp 的推理格式</strong>, 不能被 transformers/PEFT/TRL 加载训练</li>
+          <li>所以: <strong>训练阶段用官方 <code>Qwen/Qwen3.5-9B</code></strong>, <strong>推理阶段</strong>如果想用社区量化版本就走 llama.cpp/Ollama 部署</li>
+          <li>训练流程不变: 我们的 LoRA 训完后可以合并到任何基于同一 Qwen3.5-9B 的 GGUF 版本上 (技术上是把 LoRA 权重 patch 进去, llama.cpp 直接支持)</li>
         </ul>
       </div>
 
       <h4>Qwen 9B 级 QLoRA 通用配置 (G4 96GB 单卡)</h4>
 
-      <pre><code class="language-python"># 通用配置 — 6 个任务都基于这个底层
-# 想换基座只改一个 BASE_MODEL 字符串即可
+      <pre><code class="language-python"># 通用配置 — 6 个任务全部基于这个底层
+# Colab notebook 第一个 cell 里跑一次, 后续训练 cells 共用
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from peft import LoraConfig, get_peft_model
 import torch
 
-# ★★★ 在这里换基座 ★★★
-BASE_MODEL = "Qwen/Qwen3.5-9B"     # 推荐: hybrid 架构 SOTA
-# 备选:
-#   "Qwen/Qwen3-8B"             — 纯 Transformer, 工具链最稳
-#   "Qwen/Qwen2.5-7B-Instruct"  — 2024 经典, 生态最完善
-#   "Qwen/Qwen2.5-Math-7B"      — 数学/量化策略专精
-#   "Qwen/QwQ-32B"              — 推理 SOTA, G4 显存边缘
+BASE_MODEL = "Qwen/Qwen3.5-9B"     # 官方 safetensors, 别用社区 GGUF 衍生版
 
+# 4bit 量化, 让 9B 主权重从 18GB 压到 5.5GB
 bnb = BitsAndBytesConfig(
     load_in_4bit=True,
     bnb_4bit_quant_type="nf4",
@@ -5502,29 +5508,21 @@ model = AutoModelForCausalLM.from_pretrained(
     quantization_config=bnb,
     device_map="auto",
     torch_dtype=torch.bfloat16,
-    trust_remote_code=True,         # Qwen 模型必加
+    trust_remote_code=True,         # ⚠️ Qwen3.5 hybrid 架构必加
 )
 tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, trust_remote_code=True)
 
-# ⚠️ LoRA target_modules 因架构而异 ⚠️
-if "Qwen3.5" in BASE_MODEL:
-    # Qwen3.5 是 hybrid 架构 (Gated DeltaNet + Gated Attention 混合)
-    # 手动列名容易漏, 推荐用 "all-linear" 让 PEFT 自动发现全部 Linear 层
-    target_modules = "all-linear"
-else:
-    # Qwen2.5 / Qwen3 纯 Transformer
-    target_modules = ["q_proj", "k_proj", "v_proj", "o_proj",
-                      "gate_proj", "up_proj", "down_proj"]
-
+# Qwen3.5 是 hybrid 架构 (Gated DeltaNet + Gated Attention)
+# 层命名非标准 (有 delta_proj, gate_a_proj 等), 用 "all-linear" 让 PEFT 自动发现
 peft_config = LoraConfig(
     r=16, lora_alpha=32,
-    target_modules=target_modules,
+    target_modules="all-linear",    # ⭐ 关键: 不要手动列名
     lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
 )
 model = get_peft_model(model, peft_config)
 model.print_trainable_parameters()
-# Qwen3.5-9B all-linear: ~150M params trainable (~1.6%)
-# Qwen3-8B 默认 7 modules: ~50M params trainable (~0.6%)</code></pre>
+# 预期输出: trainable params: 150M / 9B (~1.6%)
+# 可训 LoRA: ~150M (大约 300MB BF16, 600MB FP32)</code></pre>
 
       <h4>💾 不同基座的实际显存占用对比 (G4 96GB)</h4>
 
@@ -5887,17 +5885,23 @@ for ts in big['timestamp'].unique()[:1000]:
 
       <h4>🎯 训完 6 个 LoRA 后, 怎么部署?</h4>
 
-      <p>每个任务一个 ~80MB LoRA, 6 个共 ~500MB。本地推理时:</p>
+      <p>Qwen3.5-9B 上 LoRA r=16 ≈ 150M 参数 ≈ <strong>300MB BF16</strong> 每个 adapter。6 个任务共 ~1.8 GB。本地推理时:</p>
 
-      <pre><code class="language-python"># 加载 Qwen 9B 级基座 (4bit, ~5GB) — BASE_MODEL 同上, 训练用什么推理就用什么
-base = AutoModelForCausalLM.from_pretrained(BASE_MODEL, load_in_4bit=True, trust_remote_code=True)
+      <h5>方式 1: PyTorch + PEFT 推理 (开发/调试用)</h5>
 
-# 动态切换 LoRA (本地 RTX PRO 6000 上推理, 不用 unit)
+      <pre><code class="language-python"># 本地 PRO 6000 上加载官方 Qwen3.5-9B base (4bit 量化, ~5.5GB)
+base = AutoModelForCausalLM.from_pretrained(
+    "Qwen/Qwen3.5-9B",
+    load_in_4bit=True,
+    device_map="auto",
+    trust_remote_code=True,
+)
+
+# 动态切换 LoRA (热插拔, 0 unit, 本地推理)
 from peft import PeftModel
 def load_role(role):
     """role = 'analyst' / 'trader' / 'risk' / 'reasoning' / 'tool' / 'macro'"""
-    lora_path = f"./lora/{role}"
-    return PeftModel.from_pretrained(base, lora_path)
+    return PeftModel.from_pretrained(base, f"./lora/{role}")
 
 # 实际用:
 analyst = load_role("analyst")    # 写分析报告
@@ -5905,7 +5909,69 @@ trader = load_role("trader")       # 出交易信号
 risk = load_role("risk")           # 风险评估
 # 同时加载多个 LoRA 用 PeftModel.add_adapter() + .set_adapter()</code></pre>
 
-      <p>这样你就有了一个<strong>多角色金融助手系统</strong>, 推理全在本地, 0 unit。Colab G4 只用来训练, ~300 unit 跑完整套 6 个任务, 留下 300 unit 应对迭代。</p>
+      <h5>方式 2: 合并 LoRA → 转 GGUF → llama.cpp 高速推理 (生产用)</h5>
+
+      <p>HF Transformers 推理 9B 模型在本地需要 ~6 tok/s, 速度一般。
+        如果想要更快推理 (50+ tok/s), 学社区量化方案 (例如 <a href="https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive" target="_blank">HauhauCS</a> 那样发 BF16/Q8/Q6/Q4 量化 GGUF), 用 llama.cpp 部署。流程:</p>
+
+      <pre><code class="language-bash"># Step 1: 把 LoRA 合并到 base safetensors
+python -c "
+from peft import PeftModel
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+base = AutoModelForCausalLM.from_pretrained('Qwen/Qwen3.5-9B', torch_dtype='bfloat16', trust_remote_code=True)
+model = PeftModel.from_pretrained(base, './lora/trader')
+merged = model.merge_and_unload()
+merged.save_pretrained('./Qwen3.5-9B-trader-merged')
+AutoTokenizer.from_pretrained('Qwen/Qwen3.5-9B', trust_remote_code=True).save_pretrained('./Qwen3.5-9B-trader-merged')
+"
+
+# Step 2: 转 GGUF (在 llama.cpp 仓库内)
+git clone https://github.com/ggerganov/llama.cpp.git
+cd llama.cpp && pip install -r requirements.txt
+python convert_hf_to_gguf.py ../Qwen3.5-9B-trader-merged \
+    --outtype bf16 --outfile ../Qwen3.5-9B-trader.bf16.gguf
+
+# Step 3: 进一步量化 (可选, 速度更快但精度略降)
+./build/bin/llama-quantize ../Qwen3.5-9B-trader.bf16.gguf \
+    ../Qwen3.5-9B-trader.Q4_K_M.gguf Q4_K_M
+# 文件大小对照 (Qwen3.5-9B):
+#   bf16:  ~17 GB    (无损, 推理 ~12 tok/s on PRO 6000)
+#   Q8_0:  ~9.5 GB   (基本无损, ~30 tok/s)
+#   Q6_K:  ~7.4 GB   (轻微损失, ~45 tok/s)
+#   Q4_K_M: ~5.6 GB  (有损但可接受, ~80 tok/s)  ← 性价比最高
+
+# Step 4: llama.cpp 推理
+./build/bin/llama-cli -m ../Qwen3.5-9B-trader.Q4_K_M.gguf \
+    -p "分析 AAPL 现价 258 RSI 62 MACD +0.024" \
+    -n 512 --temp 0.7</code></pre>
+
+      <p>这样你最终的部署形态可能是:</p>
+
+      <pre class="tree"><code>本地 RTX PRO 6000:
+   ├─ 推理服务: llama.cpp 加载 <span class="tree-key">Qwen3.5-9B-trader.Q4_K_M.gguf</span> (~5.6GB)
+   ├─ HTTP 端口: 8080 (llama.cpp server)
+   └─ 速度: ~80 tok/s (Q4) / ~12 tok/s (BF16)
+
+   或者 6 个角色独立部署:
+   ├─ analyst.Q4_K_M.gguf  → 端口 8081
+   ├─ trader.Q4_K_M.gguf   → 端口 8082
+   ├─ risk.Q4_K_M.gguf     → 端口 8083
+   └─ ... 通过 nginx / FastAPI 路由</code></pre>
+
+      <h5>关于格式选择的总结</h5>
+
+      <table class="data-table">
+        <thead><tr><th>场景</th><th>用什么格式</th><th>速度</th><th>显存</th></tr></thead>
+        <tbody>
+          <tr><td><strong>训练</strong> (Colab G4)</td><td>必须 safetensors (Qwen/Qwen3.5-9B)</td><td>—</td><td>4bit 量化训, ~45 GB</td></tr>
+          <tr><td>调试 / 开发推理</td><td>safetensors + PEFT (热插 LoRA)</td><td>~6 tok/s</td><td>~6 GB (4bit)</td></tr>
+          <tr><td>生产推理 (本地 PRO 6000)</td><td>GGUF Q4_K_M (合并后)</td><td><strong>~80 tok/s</strong></td><td>~5.6 GB</td></tr>
+          <tr><td>生产推理 (Colab G4)</td><td>vLLM + 合并后 safetensors</td><td>~60 tok/s</td><td>~18 GB (BF16)</td></tr>
+        </tbody>
+      </table>
+
+      <p>这样你就有了一个<strong>多角色金融助手系统</strong>, 训练在 Colab G4 (~300 unit), 推理全在本地 (0 unit)。剩 300 unit 应对迭代和实验。</p>
     </section>
 
     <!-- ============== Section 14.8: 数据集训练路径规划 ============== -->
