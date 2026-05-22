@@ -100,7 +100,7 @@
       <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a>
         <ul>
-          <li><a href="#finance-qwen">🏦 14.7.6 Qwen 9B 级基座金融微调 (G4)</a></li>
+          <li><a href="#finance-qwen">🏦 14.7.6 Qwen3.5-9B / 9B 基座金融微调 (G4)</a></li>
         </ul>
       </li>
       <li><a href="#dataset-path-planning">🗺️ 14.8 数据集训练路径规划</a></li>
@@ -5387,12 +5387,20 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
         </thead>
         <tbody>
           <tr style="background:rgba(20,184,166,.06)">
+            <td><code>Qwen/Qwen3.5-9B</code></td>
+            <td>9B</td>
+            <td>262K (YaRN→1M)</td>
+            <td>✅ 原生</td>
+            <td>⭐⭐⭐⭐⭐</td>
+            <td><strong>2025-Q4 SOTA 首选</strong> — Hybrid 架构 (GatedDeltaNet + GatedAttention), vocab 248K 支持 201 语种, 多模态</td>
+          </tr>
+          <tr style="background:rgba(20,184,166,.06)">
             <td><code>Qwen/Qwen3-8B</code></td>
             <td>8.2B</td>
             <td>128K</td>
             <td>✅ 原生</td>
-            <td>⭐⭐⭐⭐⭐</td>
-            <td><strong>首选</strong> — Qwen3 是当前主力, 思考模式很适合做 R1 推理风格金融分析</td>
+            <td>⭐⭐⭐⭐</td>
+            <td>纯 Transformer (非 hybrid), 工具链最稳定, PEFT/TRL/unsloth 全兼容</td>
           </tr>
           <tr style="background:rgba(20,184,166,.06)">
             <td><code>Qwen/Qwen3-8B-Base</code></td>
@@ -5448,10 +5456,22 @@ python eval_llm.py --weight full_sft --lora_weight lora_finance
       <div class="callout note">
         <strong>🎯 我对金融场景的推荐:</strong>
         <ul class="bullets">
-          <li><strong>第一次做这套实验, 选 <code>Qwen/Qwen3-8B</code></strong> — 思考模式天然适配 LLMSmart 的"分析 → 决策"模式</li>
-          <li>如果你的数据偏向<strong>量化策略 / 衍生品估值</strong>, 可以并行训一个 <code>Qwen2.5-Math-7B</code> 的 LoRA, 对比效果</li>
-          <li>追求<strong>最大可解释性 + 极致推理质量</strong>, 上 <code>QwQ-32B</code>, 但 G4 显存吃紧, batch 必须 ≤ 2</li>
+          <li><strong>追新求精, 选 <code>Qwen/Qwen3.5-9B</code></strong> — 2025-Q4 SOTA, hybrid 架构, 262K 原生上下文适合长财报分析</li>
+          <li><strong>稳定优先, 选 <code>Qwen/Qwen3-8B</code></strong> — 纯 Transformer, 工具链验证最充分, 失败概率最低</li>
+          <li>数据偏量化策略 / 衍生品估值, 可以并行训 <code>Qwen2.5-Math-7B</code> 的 LoRA 对比效果</li>
+          <li>追求最大可解释性, 上 <code>QwQ-32B</code>, 但 G4 显存吃紧, batch 必须 ≤ 2</li>
           <li>避坑: 别用 <code>Qwen/Qwen2-7B</code> (旧版, 2024-06), 不如 Qwen2.5/Qwen3</li>
+        </ul>
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ GGUF vs Safetensors — 一个真实读者的踩坑:</strong>
+        <ul class="bullets">
+          <li>社区上很多 Qwen3.5 衍生模型 (如 <a href="https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive" target="_blank">HauhauCS uncensored</a>) <strong>只发布 GGUF 量化文件</strong> (Q4/Q6/Q8/BF16.gguf)</li>
+          <li><strong>GGUF 不能直接用于 PEFT/TRL/transformers 微调</strong> — 它是 llama.cpp 的推理格式</li>
+          <li>要做 LoRA 微调必须用 <code>safetensors</code> 格式 — 即官方的 <code>Qwen/Qwen3.5-9B</code></li>
+          <li>典型工作流: <strong>用官方 safetensors 训练 LoRA → 合并 → 转 GGUF → 用 llama.cpp 部署</strong></li>
+          <li>如果你想保留某社区版本的特殊调教 (如 uncensored 行为), 那两个 LoRA 无法直接合并, 需要在<u>同样的 base safetensors</u> 上重新训</li>
         </ul>
       </div>
 
@@ -5464,10 +5484,10 @@ from peft import LoraConfig, get_peft_model
 import torch
 
 # ★★★ 在这里换基座 ★★★
-BASE_MODEL = "Qwen/Qwen3-8B"
+BASE_MODEL = "Qwen/Qwen3.5-9B"     # 推荐: hybrid 架构 SOTA
 # 备选:
-#   "Qwen/Qwen3-8B-Base"        — 纯 base, 你想完全控制
-#   "Qwen/Qwen2.5-7B-Instruct"  — 经典稳定, 生态最完善
+#   "Qwen/Qwen3-8B"             — 纯 Transformer, 工具链最稳
+#   "Qwen/Qwen2.5-7B-Instruct"  — 2024 经典, 生态最完善
 #   "Qwen/Qwen2.5-Math-7B"      — 数学/量化策略专精
 #   "Qwen/QwQ-32B"              — 推理 SOTA, G4 显存边缘
 
@@ -5482,33 +5502,50 @@ model = AutoModelForCausalLM.from_pretrained(
     quantization_config=bnb,
     device_map="auto",
     torch_dtype=torch.bfloat16,
-    trust_remote_code=True,         # Qwen 模型需要
+    trust_remote_code=True,         # Qwen 模型必加
 )
 tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL, trust_remote_code=True)
 
+# ⚠️ LoRA target_modules 因架构而异 ⚠️
+if "Qwen3.5" in BASE_MODEL:
+    # Qwen3.5 是 hybrid 架构 (Gated DeltaNet + Gated Attention 混合)
+    # 手动列名容易漏, 推荐用 "all-linear" 让 PEFT 自动发现全部 Linear 层
+    target_modules = "all-linear"
+else:
+    # Qwen2.5 / Qwen3 纯 Transformer
+    target_modules = ["q_proj", "k_proj", "v_proj", "o_proj",
+                      "gate_proj", "up_proj", "down_proj"]
+
 peft_config = LoraConfig(
     r=16, lora_alpha=32,
-    target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                    "gate_proj", "up_proj", "down_proj"],
+    target_modules=target_modules,
     lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
 )
 model = get_peft_model(model, peft_config)
 model.print_trainable_parameters()
-# 输出 (Qwen3-8B): trainable params ≈ 50M / 8.2B (~0.6%)</code></pre>
+# Qwen3.5-9B all-linear: ~150M params trainable (~1.6%)
+# Qwen3-8B 默认 7 modules: ~50M params trainable (~0.6%)</code></pre>
 
       <h4>💾 不同基座的实际显存占用对比 (G4 96GB)</h4>
 
       <table class="data-table">
-        <thead><tr><th>基座</th><th>4bit 主权重</th><th>训练显存 (seq=2048, batch=8)</th><th>seq=8K, batch=4</th><th>G4 状态</th></tr></thead>
+        <thead><tr><th>基座</th><th>4bit 主权重</th><th>训练 seq=2K, bs=4</th><th>seq=8K, bs=2</th><th>seq=32K, bs=1</th><th>G4 状态</th></tr></thead>
         <tbody>
-          <tr><td>Qwen3-8B</td><td>~5.0 GB</td><td>~32 GB</td><td>~50 GB</td><td>✅ 宽裕</td></tr>
-          <tr><td>Qwen2.5-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>~45 GB</td><td>✅ 宽裕</td></tr>
-          <tr><td>Qwen2.5-Math-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>—</td><td>✅ (上下文短)</td></tr>
-          <tr><td>QwQ-32B</td><td>~20 GB</td><td>~75 GB</td><td>装不下</td><td>⚠️ batch 必须 ≤ 2</td></tr>
+          <tr style="background:rgba(20,184,166,.06)"><td><strong>Qwen3.5-9B</strong> ⭐</td><td>~5.5 GB</td><td>~42 GB</td><td>~55 GB</td><td>~75 GB</td><td>✅ 全 OK (262K 上下文)</td></tr>
+          <tr><td>Qwen3-8B</td><td>~5.0 GB</td><td>~32 GB</td><td>~48 GB</td><td>—</td><td>✅ 宽裕</td></tr>
+          <tr><td>Qwen2.5-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>~45 GB</td><td>—</td><td>✅ 宽裕</td></tr>
+          <tr><td>Qwen2.5-Math-7B</td><td>~4.5 GB</td><td>~28 GB</td><td>—</td><td>—</td><td>✅ (4K 上下文)</td></tr>
+          <tr><td>QwQ-32B</td><td>~20 GB</td><td>~75 GB</td><td>装不下</td><td>装不下</td><td>⚠️ batch 必须 ≤ 1</td></tr>
         </tbody>
       </table>
 
-      <p>结论: 8B 模型在 G4 上是<strong>VRAM 富余</strong>状态, 完全可以用大 batch 加速训练。32B 反而吃紧, 不推荐除非必要。</p>
+      <p>结论:</p>
+      <ul class="bullets">
+        <li><strong>Qwen3.5-9B</strong> 在 G4 上做 LoRA 极舒服, 甚至能用 32K 长上下文 (适合长财报分析)</li>
+        <li>vocab=248K embedding 在 BF16 占 2GB, 4bit 量化后仅 500MB, <u>4bit QLoRA 是性价比最高的选择</u></li>
+        <li>8B/9B 模型 VRAM 富余, 可以用大 batch 加速训练</li>
+        <li>32B 反而吃紧, 不推荐除非必要</li>
+      </ul>
 
       <h4>📋 任务总览 (按 ROI 排序)</h4>
 
