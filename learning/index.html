@@ -101,6 +101,7 @@
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a>
         <ul>
           <li><a href="#finance-qwen">🏦 14.7.6 Qwen3.5-9B 金融微调 (Colab G4)</a></li>
+          <li><a href="#lora-vs-rag">🧭 14.7.7 LoRA vs RAG vs 混合方案</a></li>
         </ul>
       </li>
       <li><a href="#dataset-path-planning">🗺️ 14.8 数据集训练路径规划</a></li>
@@ -5972,6 +5973,273 @@ python convert_hf_to_gguf.py ../Qwen3.5-9B-trader-merged \
       </table>
 
       <p>这样你就有了一个<strong>多角色金融助手系统</strong>, 训练在 Colab G4 (~300 unit), 推理全在本地 (0 unit)。剩 300 unit 应对迭代和实验。</p>
+
+      <h3 id="lora-vs-rag">14.7.7 🧭 LoRA vs RAG vs 混合 — 知识载体选择终极指南</h3>
+
+      <p>很多人会问: <strong>"我自己微调一个 9B 模型, 跟拿一个 30B+ 大模型挂 RAG 跑推理, 有什么区别? 该用哪个?"</strong></p>
+
+      <p>答案: <strong>两者本质上不是替代品, 是互补品</strong>。它们解决的是<u>完全不同的问题</u>。下面把这个工程决策讲透。</p>
+
+      <h4>① 本质差别: 知识在哪里</h4>
+
+      <pre class="tree"><code>┌─ LoRA 微调 9B ──────────────────────────────────────┐
+│  知识 → <strong>内化到权重</strong> (训练时一次性融进去)            │
+│  推理: 输入 → 9B 权重直接出答案                       │
+│  教模型: "怎么说" + "怎么想" + "怎么决策"             │
+└──────────────────────────────────────────────────────┘
+
+┌─ 35B-A2B + RAG ─────────────────────────────────────┐
+│  知识 → <strong>外置在向量库</strong> (推理时动态检索)              │
+│  推理: 输入 → 向量库查相关文档 → 拼到 prompt → 35B forward │
+│  给模型: "说什么" + "最新事实" + "历史参考"              │
+└──────────────────────────────────────────────────────┘</code></pre>
+
+      <h4>② 多维度真实对比</h4>
+
+      <table class="data-table">
+        <thead><tr><th>维度</th><th>Qwen3.5-9B + LoRA</th><th>Qwen3-30B-A3B + RAG</th></tr></thead>
+        <tbody>
+          <tr><td>总参数 / 激活参数</td><td>9B / 9B</td><td>30B / <strong>3B (MoE 激活)</strong></td></tr>
+          <tr><td>推理算力等效</td><td>~9B Dense</td><td>~3B Dense (MoE 优势)</td></tr>
+          <tr><td>推理延迟 (短 prompt)</td><td>~80 ms</td><td>~200 ms (检索 50 + 生成 150)</td></tr>
+          <tr><td>推理显存 (4bit)</td><td>~6 GB</td><td>~20 GB</td></tr>
+          <tr><td>知识载体</td><td>权重 (黑盒)</td><td>向量库 (透明可 cite)</td></tr>
+          <tr><td>学风格 / 术语</td><td>✅ 极强</td><td>❌ 几乎不能</td></tr>
+          <tr><td>学新事实</td><td>❌ 弱 (训完截止)</td><td>✅ 强 (随时加文档)</td></tr>
+          <tr><td>可解释性</td><td>❌ 不知道为什么</td><td>✅ 能给出引用</td></tr>
+          <tr><td>知识更新成本</td><td>重训 LoRA (~15 min + unit)</td><td>加 1 行到向量库 (秒级)</td></tr>
+          <tr><td>失败模式</td><td>幻觉 / 过拟合</td><td>检索不到 / 检索错</td></tr>
+          <tr><td>数据隐私</td><td>训进权重难删</td><td>外置, 改/删容易</td></tr>
+          <tr><td>实时数据准确性</td><td>差 (不知道当前价)</td><td>高 (实时检索)</td></tr>
+          <tr><td>风格一致性</td><td>高 (训过就一致)</td><td>低 (检索内容风格混杂)</td></tr>
+          <tr><td>冷启动数据需求</td><td>500+ 训练样本</td><td>几十个文档够用</td></tr>
+          <tr><td>部署组件数</td><td>1 个 (模型)</td><td>4+ 个 (模型 + 向量库 + Embedding + 索引)</td></tr>
+        </tbody>
+      </table>
+
+      <h4>③ 关键洞察: 两者擅长的是<u>不同的事</u></h4>
+
+      <div class="callout">
+        <table class="data-table" style="margin-top:8px">
+          <thead><tr><th>LoRA 擅长教模型</th><th>RAG 擅长给模型</th></tr></thead>
+          <tbody>
+            <tr><td>✅ "怎么说" (风格 / 格式)</td><td>✅ "说什么" (事实 / 数据)</td></tr>
+            <tr><td>✅ "怎么想" (推理路径)</td><td>✅ "最新发生了什么"</td></tr>
+            <tr><td>✅ "怎么决策" (策略偏好)</td><td>✅ "历史是怎样"</td></tr>
+            <tr><td>✅ "用什么术语"</td><td>✅ "别人是怎么做的"</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>④ 金融场景具体分配</h4>
+
+      <table class="data-table">
+        <thead><tr><th>数据类型</th><th>LoRA</th><th>RAG</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td>LLMSmart 分析报告风格</td><td>✅</td><td>❌</td><td>"怎么说"是风格, 必须训进去</td></tr>
+          <tr><td>SuperTrend/VPIN 等术语</td><td>✅</td><td>❌</td><td>"怎么解释"属于风格</td></tr>
+          <tr><td>决策启发式 (RSI&gt;70 偏空)</td><td>✅</td><td>⚠️ 两可</td><td>经验规则训进去更稳</td></tr>
+          <tr><td><strong>当前 OHLC 价格</strong></td><td>❌</td><td>✅</td><td>实时变化, 训进去秒过期</td></tr>
+          <tr><td><strong>trade_outcomes 历史</strong></td><td>⚠️ 部分</td><td>✅</td><td>决策模式可训, 事实细节用 RAG</td></tr>
+          <tr><td>财报 / EPS / Revenue</td><td>❌</td><td>✅</td><td>每季度变, RAG 更新简单</td></tr>
+          <tr><td>行业新闻 / 公告</td><td>❌</td><td>✅</td><td>突发事件, 训进去早过期</td></tr>
+          <tr><td>公司基本面</td><td>❌</td><td>✅</td><td>长期看变化, RAG 友好</td></tr>
+          <tr><td>历史走势 / K 线</td><td>❌</td><td>✅</td><td>数据本身适合外置</td></tr>
+          <tr><td>量化策略代码</td><td>⚠️ 模式</td><td>✅ 具体</td><td>写法内化, 具体代码 RAG</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑤ 三种方案成本 / 效果对比</h4>
+
+      <table class="data-table">
+        <thead><tr><th>方案</th><th>训练成本</th><th>推理成本</th><th>风格一致</th><th>事实准确</th><th>适合场景</th></tr></thead>
+        <tbody>
+          <tr><td>只用 9B LoRA</td><td>~2.4 unit</td><td>0 unit (本地 ~80 tok/s)</td><td>⭐⭐⭐⭐⭐</td><td>⭐⭐</td><td>风格/教学型查询</td></tr>
+          <tr><td>只用 35B + RAG</td><td>0 (不训)</td><td>~30 tok/s (PRO 6000)</td><td>⭐⭐</td><td>⭐⭐⭐⭐</td><td>知识型问答</td></tr>
+          <tr style="background:rgba(20,184,166,.08)"><td><strong>9B LoRA + RAG ⭐</strong></td><td>~2.4 unit</td><td>本地 9B + RAG</td><td>⭐⭐⭐⭐⭐</td><td>⭐⭐⭐⭐</td><td><strong>你的金融场景最佳</strong></td></tr>
+          <tr><td>35B + LoRA + RAG</td><td>LoRA on 35B 慢很多</td><td>~30 tok/s + RAG</td><td>⭐⭐⭐⭐⭐</td><td>⭐⭐⭐⭐⭐</td><td>企业级生产</td></tr>
+        </tbody>
+      </table>
+
+      <h4>⑥ 终极方案: 9B LoRA + RAG 分层架构</h4>
+
+      <pre class="tree"><code>用户问: <strong>"AAPL 现价 258 RSI 67, 该买吗?"</strong>
+              ↓
+┌─────────────────────────────────────────────────────────┐
+│  Step 1: <span class="tree-key">RAG 检索</span> (~50ms)                            │
+│  ├─ memory_lake API: AAPL 实时 OHLC, indicators        │
+│  ├─ Chroma 向量库: 最近 30 天类似 setup 的历史 trade    │
+│  └─ 财经新闻库: AAPL 最近 7 天大事                       │
+└─────────────────────────────────────────────────────────┘
+              ↓ 拼到 prompt 里
+┌─────────────────────────────────────────────────────────┐
+│  Step 2: <span class="tree-key">Qwen3.5-9B + LoRA-finance forward</span> (~80ms)  │
+│  - LoRA 学过 LLMSmart 风格 → 知道怎么组织报告           │
+│  - LoRA 学过专业术语 → 知道 VPIN/Kyle 怎么解读           │
+│  - RAG 提供的事实 → 模型基于真实数据分析                 │
+└─────────────────────────────────────────────────────────┘
+              ↓
+       LLMSmart 风格的<strong>深度分析报告</strong>
+       (实时数据准确 + 你的领域风格)</code></pre>
+
+      <p><strong>为什么这是你最该走的方向:</strong></p>
+      <ol class="bullets">
+        <li><strong>风格必须 LoRA</strong> — 你训过的 LLMSmart 那种格式, RAG 给不了</li>
+        <li><strong>实时数据必须 RAG</strong> — OHLC / 最近交易 / 新闻必须查实时</li>
+        <li><strong>9B + LoRA + RAG 组合</strong>: 推理便宜 (9B 本地 ~80 tok/s 免费) + 知识准确 (RAG 提供事实)</li>
+        <li><strong>纯 35B-A2B + RAG 给不了 LLMSmart 风格</strong>, 基座模型有自己的输出习惯, 检索文档救不回来</li>
+      </ol>
+
+      <h4>⑦ 实战: 用 memory_lake 数据搭一个最简 RAG</h4>
+
+      <p>我写了一个开箱即用的脚本 <code>learning/rag_setup.py</code>, 帮你:</p>
+      <ol class="bullets">
+        <li>用 sentence-transformers (BAAI/bge-large-zh-v1.5) 做 embedding</li>
+        <li>用 Chroma 本地向量库 (零配置, 文件存储)</li>
+        <li>从 Taihang-Trade 拉历史交易 + LLMSmart 分析报告灌进去</li>
+        <li>提供 <code>query()</code> 接口给 Qwen+LoRA 用</li>
+      </ol>
+
+      <pre><code class="language-bash"># 一键搭 RAG
+. .\learning\activate.ps1
+cd learning
+pip install chromadb sentence-transformers
+python rag_setup.py --build      # 灌库, 大概 5 分钟
+python rag_setup.py --query "AAPL RSI 67 想买"  # 测试检索</code></pre>
+
+      <p>核心代码 (节选):</p>
+      <pre><code class="language-python"># learning/rag_setup.py 核心逻辑
+from chromadb import PersistentClient
+from sentence_transformers import SentenceTransformer
+import json
+
+embedder = SentenceTransformer("BAAI/bge-large-zh-v1.5")
+client = PersistentClient(path="./chroma_memory_lake")
+coll = client.get_or_create_collection("memory_lake")
+
+# 灌库: 历史 LLMSmart 分析 + 交易结果
+for jsonl in glob("Taihang-Trade/data/llm_training/training_data_*.jsonl"):
+    for line in open(jsonl):
+        item = json.loads(line)
+        if is_placeholder(item):
+            continue
+        text = (f"{item['symbol']} {item['timestamp']}\n"
+                f"指标: RSI={item['features']['rsi']:.1f}, "
+                f"MACD={item['features']['macd_hist']:+.3f}, ATR={item['features']['atr']:.2f}\n"
+                f"分析: {item['description'][:500]}")
+        coll.add(
+            ids=[f"{item['symbol']}_{item['timestamp']}"],
+            embeddings=[embedder.encode(text).tolist()],
+            metadatas=[{"symbol": item["symbol"], "ts": str(item["timestamp"])}],
+            documents=[text],
+        )
+print(f"✅ 灌入 {coll.count()} 条")
+
+# 查询
+def query(q, top_k=5):
+    q_emb = embedder.encode(q).tolist()
+    res = coll.query(query_embeddings=[q_emb], n_results=top_k)
+    return res["documents"][0]   # top-k 相关文档列表</code></pre>
+
+      <h4>⑧ 端到端推理 Demo: 9B-LoRA + RAG</h4>
+
+      <pre><code class="language-python"># 假设已经训好 lora 在 ./lora/analyst, 灌好 Chroma 在 ./chroma_memory_lake
+from peft import PeftModel
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from chromadb import PersistentClient
+from sentence_transformers import SentenceTransformer
+import torch
+
+# 1. 加载 Qwen3.5-9B + LoRA (本地 PRO 6000, 4bit)
+base = AutoModelForCausalLM.from_pretrained(
+    "Qwen/Qwen3.5-9B", load_in_4bit=True, device_map="auto", trust_remote_code=True
+)
+model = PeftModel.from_pretrained(base, "./lora/analyst")
+tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-9B", trust_remote_code=True)
+
+# 2. 加载 RAG
+embedder = SentenceTransformer("BAAI/bge-large-zh-v1.5")
+client = PersistentClient(path="./chroma_memory_lake")
+coll = client.get_collection("memory_lake")
+
+# 3. 推理流程
+def analyze(user_question, top_k=3):
+    # RAG: 检索最相关历史
+    relevant_docs = coll.query(
+        query_embeddings=[embedder.encode(user_question).tolist()],
+        n_results=top_k,
+    )["documents"][0]
+
+    # 拼 prompt: system + 检索结果 + 用户问题
+    messages = [
+        {"role": "system", "content": "你是 LLMSmart, 量化交易分析师..."},
+        {"role": "user", "content":
+            "参考相关历史:\n\n" + "\n\n---\n\n".join(relevant_docs) +
+            f"\n\n现在的问题: {user_question}"
+        }
+    ]
+    prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+    out = model.generate(**inputs, max_new_tokens=512, temperature=0.7)
+    return tokenizer.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True)
+
+# 用一下
+print(analyze("AAPL 现价 258 RSI 67 MACD +0.024, 该买吗?"))
+# → LoRA 给你 LLMSmart 风格的深度分析
+# → RAG 提供"历史上 RSI 67 类似 setup 的交易结果"做参考</code></pre>
+
+      <h4>⑨ 什么时候切到 35B-A2B 基座?</h4>
+
+      <p>9B + LoRA + RAG 已经能解决 80% 的金融问题。考虑升级到 35B-A2B (例如 Qwen3-30B-A3B) 的<strong>触发条件</strong>:</p>
+
+      <ul class="bullets">
+        <li><strong>9B 推理深度不够</strong>: 复杂多步推理 / 多约束权衡时, 9B 经常给出浅层答案. 加大 LoRA rank 或喂更多数据没用</li>
+        <li><strong>9B 中文表达不够细腻</strong>: 写专业研报这种场景</li>
+        <li><strong>多语言混合</strong>: 9B 在英文+中文+数学公式 同时处理时, 35B 优势明显</li>
+        <li><strong>开源 35B-A2B 推理算力 ≈ 3B Dense</strong>, 本地 PRO 6000 跑得动</li>
+      </ul>
+
+      <p>切换成本: 重训 LoRA (基座变了, 旧 LoRA 不能用), 但<strong>RAG 部分零成本迁移</strong> (向量库跟基座解耦)。</p>
+
+      <h4>⑩ 决策树: 我的场景到底该用什么</h4>
+
+      <pre class="tree"><code><span class="tree-key">问题</span>: 我要回答的查询主要是 ___?
+   │
+   ├─ 风格 / 格式定制 (LLMSmart 风格报告) ──→ <strong>LoRA 必选</strong>
+   │
+   ├─ 实时数据 (当前价 / 最新指标) ──→ <strong>RAG 必选</strong>
+   │
+   ├─ 历史检索 (similar trade outcomes) ──→ <strong>RAG 必选</strong>
+   │
+   └─ 决策推理 (该买该卖) ──→ 两个都要
+      ├─ LoRA: 学习决策风格 + 策略偏好
+      └─ RAG: 提供事实依据 + 历史参考
+
+<span class="tree-key">资源约束</span>?
+   │
+   ├─ 只有 600 unit (Colab G4) + 本地 PRO 6000
+   │   └─→ <strong>9B LoRA + RAG</strong> (推荐路径)
+   │       训练: 任务 1-6 共 ~300 unit
+   │       推理: 全本地 0 unit, ~80 tok/s
+   │
+   ├─ 不想训练 / 数据少 (&lt;100 条)
+   │   └─→ <strong>35B-A2B + RAG (纯 RAG)</strong>
+   │       但放弃 LLMSmart 风格定制
+   │
+   └─ 企业生产环境
+       └─→ <strong>35B + LoRA + RAG</strong> (终极方案)
+           需要专业 ML 工程师维护</code></pre>
+
+      <div class="callout note">
+        <strong>🎯 一句话总结:</strong>
+        <ul class="bullets">
+          <li><strong>LoRA 教模型"怎么说和怎么想"</strong>, 把<u>领域风格/术语/决策偏好</u>内化到权重</li>
+          <li><strong>RAG 给模型"说什么"</strong>, 把<u>实时数据/历史事实/最新新闻</u>外置在向量库</li>
+          <li>对你的金融场景, <strong>9B LoRA + RAG</strong> 是最佳起点 — 风格懂 (LoRA) + 事实准 (RAG) + 推理便宜 (本地 9B)</li>
+          <li>什么时候升 35B-A2B? 当 9B 表现出"推理深度不够"或"复杂权衡能力差"时, 而不是因为 35B 看起来更厉害</li>
+          <li><strong>千万别只做 RAG 不做 LoRA</strong> — 你训练 LLMSmart 那么久积累的风格/术语, 纯 RAG 是学不到的</li>
+        </ul>
+      </div>
     </section>
 
     <!-- ============== Section 14.8: 数据集训练路径规划 ============== -->
