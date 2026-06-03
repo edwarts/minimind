@@ -777,6 +777,9 @@ self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
     def forward(self, x):
         return self.weight * self._norm(x.float()).type_as(x)</code></pre>
 
+      <p>🎮 <strong>单步演示</strong>: 输入一个向量, 看它如何被一步步"拉"回单位尺度 (试试加个离群值, 看 RMS 怎么变):</p>
+      <div class="headflow" id="rmsnormDemo"></div>
+
       <h3 id="arch-rope">3.3 RoPE — 旋转位置编码</h3>
       <p>RoPE (Rotary Position Embedding) 把绝对位置信息编码成 <strong>旋转矩阵</strong>，只在 Q 和 K 上作用。它使内积自然带上相对位置依赖，且支持外推（YaRN 缩放）。</p>
 
@@ -792,6 +795,9 @@ self.lm_head = nn.Linear(hidden_size=512, vocab_size=6400, bias=False)
         <canvas id="ropeCanvas" width="640" height="180"></canvas>
         <p class="cap">每条线代表一个频率维度的 Q 向量被旋转的角度。位置越远，高频维度旋转越快。MiniMind 使用 <code>rope_theta = 1e6</code> 来对长上下文友好。</p>
       </div>
+
+      <p>🎮 <strong>单步演示</strong>: 上面是连续滑块, 下面把 RoPE 的"为什么旋转能编码位置"一步步拆开 (含相对位置不变性的关键证明):</p>
+      <div class="headflow" id="ropeStepDemo"></div>
 
       <h3 id="arch-attention-deep">3.4 🎓 注意力机制完全理解 — 从 "Attention is All You Need" 到 minimind 代码</h3>
 
@@ -1480,6 +1486,57 @@ output = self.o_proj(output)           # 通过 W_O (512×512) 再做一次混�
         </ul>
       </div>
 
+      <h4 id="head-flow-demo">⑫ 🎮 互动单步演示: 一篇文章如何"驱动"这 8 个头</h4>
+
+      <p>前面 ①~⑪ 是<strong>静态</strong>讲法。但你真正的问题是: <em>"pre-train 时我有一篇文章, 它是怎么和这 8 个头联系起来的?"</em>
+        下面这个演示把<strong>一篇文章从字符到反向梯度的完整链路</strong>拆成 10 个单步, 每一步都能停下来看。
+        这是<strong>纯理论可视化</strong> (不需要后端, 纯前端算), 看完到 §17.5 用<u>运行时真实模型</u>跑同一句话对照。</p>
+
+      <div class="callout note" style="margin-bottom:14px">
+        <strong>🔗 理论 ↔ 真实 的双视图设计:</strong> 这里 (§3.4.5⑫) 给你<strong>干净、可控、能单步</strong>的理论动画 (8 个头的分工是手工编排的"理想态");
+        §17.5 给你 minimind <strong>真实权重</strong>跑出来的 8 个头 (可能没这么"干净", 但 100% 真实)。两个一起看 = 既懂原理又见真章。
+      </div>
+
+      <div class="headflow" id="headflow">
+        <!-- 输入区 -->
+        <div class="hf-input-row">
+          <label style="flex:1">
+            <strong>训练文章 (这一篇就是一个训练样本)</strong>
+            <input type="text" id="hfInput" value="中国的首都是北京" maxlength="32"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+        </div>
+        <div class="hf-presets">
+          <span style="font-size:12px;color:var(--text-dim)">试试:</span>
+          <button class="hf-preset" data-text="中国的首都是北京">中国的首都是北京</button>
+          <button class="hf-preset" data-text="苹果公司发布新手机">苹果公司发布新手机</button>
+          <button class="hf-preset" data-text="小明把书还给他">小明把书还给他 (指代)</button>
+        </div>
+
+        <!-- 步骤导航 -->
+        <div class="hf-nav">
+          <button id="hfPrev" class="hf-navbtn">← 上一步</button>
+          <div class="hf-dots" id="hfDots"></div>
+          <button id="hfNext" class="hf-navbtn">下一步 →</button>
+          <button id="hfPlay" class="hf-navbtn hf-play">▶ 自动播放</button>
+        </div>
+
+        <!-- 步骤标题条 -->
+        <div class="hf-stage-head">
+          <span class="hf-stage-num" id="hfStageNum">1 / 10</span>
+          <span class="hf-stage-title" id="hfStageTitle"></span>
+        </div>
+
+        <!-- 步骤主体 (JS 渲染) -->
+        <div class="hf-stage" id="hfStage"></div>
+
+        <!-- 交给运行时 -->
+        <div class="hf-handoff">
+          <span>看完理论, 用真实 minimind 权重跑同一句话:</span>
+          <button id="hfRunReal" class="hf-navbtn hf-real">🎬 运行时真实跑这句 (§17.5) →</button>
+        </div>
+      </div>
+
       <h3 id="arch-attention">3.5 GQA — 分组查询注意力</h3>
       <p>MiniMind 使用 <strong>Grouped-Query Attention</strong>：8 个 Query 头，但只有 2 个 KV 头。每个 KV 头被 4 个 Q 头共享，KV-Cache 显存减少 4×。</p>
 
@@ -1514,6 +1571,9 @@ output = self.o_proj(output)           # 通过 W_O (512×512) 再做一次混�
         self.v_proj = nn.Linear(args.hidden_size, args.num_key_value_heads * self.head_dim, bias=False)
         self.o_proj = nn.Linear(args.num_attention_heads * self.head_dim, args.hidden_size, bias=False)</code></pre>
 
+      <p>🎮 <strong>单步演示</strong>: 看 8 个 Q 头 + 2 个 KV 头怎么用 <code>repeat_kv</code> 配对, 以及 KV-Cache 省了多少显存:</p>
+      <div class="headflow" id="gqaDemo"></div>
+
       <h3 id="arch-mlp">3.6 SwiGLU FeedForward</h3>
       <p>采用 LLaMA 风格的 SwiGLU，比传统 ReLU/GELU MLP 表达力更强：</p>
 
@@ -1534,6 +1594,9 @@ output = self.o_proj(output)           # 通过 W_O (512×512) 再做一次混�
 
     def forward(self, x):
         return self.dropout(self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x)))</code></pre>
+
+      <p>🎮 <strong>单步演示</strong>: 看 SwiGLU 的"双路 + 门控"机制 —— gate 路怎么逐元素控制 up 路的信息放行:</p>
+      <div class="headflow" id="swigluDemo"></div>
 
       <h3 id="arch-deep-dive">3.7 🔬 深度专题：一个 token 在 Transformer Block 里的完整旅程</h3>
       <p>前面分模块讲了 RMSNorm / RoPE / GQA / SwiGLU，现在把它们 <strong>串起来</strong>，用一个具体的输入跟踪整个 forward 过程。每一步都给出：</p>
@@ -2005,6 +2068,9 @@ next_id   shape: (1, 1)   值 = 某个 ∈ [0, 6400)</code></pre>
         </ul>
       </div>
 
+      <p>🎮 <strong>单步演示</strong>: char → token id → 查 embedding 表 → 512 维向量, 看相似的词向量怎么"聚"在一起:</p>
+      <div class="headflow" id="embeddingDemo"></div>
+
       <h3 id="arch-dim-guide">3.9 🔬 深度专题：模型维度参数完全指南（dim 是怎么定的？）</h3>
 
       <p>你会在 minimind / LLaMA / Qwen 的代码里看到一堆名字带 "dim" 或 "size" 的参数：<code>hidden_size</code>、
@@ -2469,6 +2535,9 @@ python train_tokenizer.py
         <p class="cap">第 t 个位置预测第 t+1 个 token。所以 <code>X = ids[:-1], Y = ids[1:]</code>。</p>
       </div>
 
+      <p>🎮 <strong>单步演示</strong>: logits → softmax → 取真值概率 → −log = loss。拖动真值词的 logit, 看 loss 怎么降:</p>
+      <div class="headflow" id="celossDemo"></div>
+
       <h3>6.2 真实数据格式（已实际抽取自你的 pretrain_hq.jsonl）</h3>
       <p>下面这条是 <code>head -1 dataset/pretrain_hq.jsonl</code> 的原始内容，注意 <strong>每条 text 字段里包含多段被 <code>&lt;s&gt;...&lt;/s&gt;</code> 包裹的小对话/段落</strong>，目的是让一条样本就能填满 512 上下文：</p>
       <pre><code class="language-json">{"text": "&lt;s&gt;鉴别一组中文文章的风格和特点，例如官方、口语、文言等。需要提供样例文章才能准确鉴别不同的风格和特点。&lt;/s&gt; &lt;s&gt;好的，现在帮我查一下今天的天气怎么样?今天的天气依据地区而异。请问你需要我帮你查询哪个地区的天气呢？&lt;/s&gt; &lt;s&gt;打开闹钟功能，定一个明天早上七点的闹钟。好的，我已经帮您打开闹钟功能，闹钟将在明天早上七点准时响起。&lt;/s&gt; &lt;s&gt;为以下场景..."}</code></pre>
@@ -2706,6 +2775,9 @@ loss (标量)
           <li><strong>loss 一直不降</strong> —— 检查 <code>loss_mask.sum() &gt; 0</code>，padding 太多会让有效样本数为 0。</li>
         </ul>
       </div>
+
+      <p>🎮 <strong>单步演示</strong>: loss 出来后, 梯度怎么用链式法则一层层往回传, 每层怎么更新参数 (含梯度消失/爆炸):</p>
+      <div class="headflow" id="backpropDemo"></div>
 
       <h3 id="pretrain-data-engineering">6.5 🔬 深度专题：预训练数据工程 — 怎么获取更多 / 更好的数据</h3>
 
@@ -3469,6 +3541,9 @@ encoding = self.tokenizer(
 
     <!-- ============== Section 6.8: 三个真实数据集训练账本 ============== -->
     <section id="three-datasets" class="section">
+      <p>🎮 <strong>单步演示</strong>: 看 token 怎么从"一条数据"流成 micro-batch → 梯度累积 → 一次权重更新 → epoch。调 batch/accum 看有效批量:</p>
+      <div class="headflow" id="batchDemo"></div>
+
       <h2><span class="num">6.8</span> 🌟 三个真实数据集的完整训练账本 (FineWeb / SkyPile / OpenR1)</h2>
 
       <p>"100GB 文本"太抽象。下面用三个<strong>真实的主流数据集</strong> + minimind 默认配置, 一笔一笔算清楚训练时数据到底怎么走、要多久、需要什么 batch 配置。</p>
@@ -3882,6 +3957,9 @@ loader = DataLoader(mixed, batch_size=32, sampler=sampler, num_workers=4)</code>
         <p class="cap">灰色位置 loss_mask=0（不计入损失），高亮位置 loss_mask=1（计算损失）。</p>
       </div>
 
+      <p>🎮 <strong>单步演示</strong>: 看 SFT 的 loss mask —— 同一段 ChatML, 哪些 token 算 loss, 哪些被屏蔽 (对比 pretrain):</p>
+      <div class="headflow" id="lossmaskDemo"></div>
+
       <h3>7.2 损失函数</h3>
       <div class="formula">
         \[ \mathcal{L}_{SFT} = \frac{\sum_t m_t \cdot \text{CE}(\hat{y}_t, y_t)}{\sum_t m_t} \]
@@ -4005,6 +4083,9 @@ python train_full_sft.py \
         <svg id="loraSvg" viewBox="0 0 700 240"></svg>
         <p class="cap">📍 真实数据：MiniMind2-Small 整个 LoRA 文件只有 ~1.5MB，比 26M 的全量 SFT 权重小 30 倍！正因为这么小，可以为不同领域（医疗、法律、客服...）各训一份 LoRA 然后随用随换。</p>
       </div>
+
+      <p>🎮 <strong>单步演示</strong>: 看 LoRA 的低秩旁路 —— 冻结 W, 只训 B·A; 调秩 r 看参数省多少:</p>
+      <div class="headflow" id="loraDemo"></div>
 
       <h3>8.2 关键实现</h3>
       <pre><code class="language-python"># model/model_lora.py
@@ -4214,6 +4295,9 @@ def merge_lora_into_base(model):
         <div class="distill-bars" id="distillBars"></div>
       </div>
 
+      <p>🎮 <strong>单步演示</strong>: 看温度 T 怎么"软化" teacher 分布, 暴露 dark knowledge, 再用 KL 让 student 逼近:</p>
+      <div class="headflow" id="distillDemo"></div>
+
       <h3>9.2 关键代码</h3>
       <pre><code class="language-python"># trainer/train_distillation.py
 def distillation_loss(student_logits, teacher_logits, temperature=1.0):
@@ -4261,6 +4345,9 @@ Invoke-WebRequest -Uri "https://huggingface.co/datasets/jingyaogong/minimind_dat
   ]
 }</code></pre>
       <p class="cap">注意：<code>chosen</code> 和 <code>rejected</code> 共享 user 部分，区别只在 assistant。DPO 学的就是"在同一上下文下，更倾向 chosen 而不是 rejected"。</p>
+
+      <p>🎮 <strong>单步演示</strong>: chosen vs rejected, policy vs reference 的 4 个 logprob 怎么算出 reward margin 和 DPO loss:</p>
+      <div class="headflow" id="dpoDemo"></div>
 
       <h3>10.2 损失函数</h3>
       <div class="formula">
@@ -4552,6 +4639,9 @@ per_tok_loss = -(torch.exp(policy_logp - policy_logp.detach()) * advantages.unsq
                  - beta * per_tok_kl)
 loss = ((per_tok_loss * mask).sum(1) / mask.sum(1)).mean()</code></pre>
 
+      <p>🎮 <strong>单步演示</strong>: 采样 N 个回答 → 打分 → 组内相对优势 (r−mean)/std → 强化/抑制。点重采样看优势怎么变:</p>
+      <div class="headflow" id="grpoDemo"></div>
+
       <h3 id="rlhf-spo">12.4 SPO — 自适应基线</h3>
       <p>每个 prompt 只生成 <strong>1 条回答</strong>，用一个不断更新的 Beta 分布作为基线（自适应 baseline）。比 GRPO 更省显存，比 REINFORCE 更稳定。</p>
 
@@ -4626,6 +4716,9 @@ python train_spo.py --beta 0.02 \
         <div class="moe-insight" id="moeInsight"></div>
         <p class="cap">⚠️ <strong>实际训练时专家不会自动按"任务"分工</strong>，路由模式会按 hidden 表征聚类。但只要足够数据多样，<em>不同专家会负责不同输入分布</em>是必然的。</p>
       </div>
+
+      <p>🎮 <strong>单步演示</strong>: 一个 token 怎么被 gate 路由到 top-2 专家, 加权合并, 以及 aux loss 怎么保持负载均衡:</p>
+      <div class="headflow" id="moeDemo"></div>
 
       <h3>13.3 Gate 网络代码</h3>
       <pre><code class="language-python">class MoEGate(nn.Module):
@@ -7342,6 +7435,9 @@ python train_pretrain.py --from_resume 1</code></pre>
       </div>
 
       <!-- ============= 🔍 词表浏览器 ============= -->
+      <p>🎮 <strong>单步演示</strong>: 自回归生成时, KV-Cache 怎么让每个新 token 只算自己的 K/V, 复用历史缓存 (避免 O(n²) 重算):</p>
+      <div class="headflow" id="kvcacheDemo"></div>
+
       <h3 id="e2e-vocab">17.3 🔍 词表浏览器 —— 看真实的 6400 个 token 和它们的 embedding 向量</h3>
       <p>这是 minimind 整本词典的"目录页"：你可以浏览、搜索、点击任意 token 看它的 512 维 embedding 向量，
         甚至找到与它在向量空间最相近的邻居（cosine similarity）。</p>

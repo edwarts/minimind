@@ -16,6 +16,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initGRPO();
   initMoE();
   initAttention();
+  initHeadFlow();      // §3.4.5⑫ 一篇文章→8个头 单步动画
+  initConceptDemos();  // 所有概念的单步理论动画 (RMSNorm/RoPE/GQA/SwiGLU/...)
   initTokPlayground();
   initLossCharts();
   initPipelineNavigation();
@@ -779,6 +781,1432 @@ function initAttention() {
 
   if (btn) btn.addEventListener('click', () => build(true));
   build(false);
+}
+
+/* =========================================================================
+ *  通用单步演示框架 buildStepper —— 所有概念动画复用 (复用 hf-* CSS)
+ *  config = {
+ *    steps: [{title, render(stageEl, ctrl)}],     // 每步渲染函数
+ *    state: {},                                   // 共享可变状态
+ *    input: {label, value, maxlength, presets:[{text,label}], onChange(val,ctrl)} | null,
+ *    handoff: {note, label, onClick(ctrl)} | null,// "去运行时真实跑"按钮
+ *    playMs: 2600                                 // 自动播放间隔
+ *  }
+ *  返回 ctrl = {state, go(n), rerender(), step}
+ * ========================================================================= */
+function buildStepper(root, config) {
+  if (!root) return null;
+  const steps = config.steps || [];
+  const state = config.state || {};
+  let cur = 0, playing = false, timer = null;
+
+  let html = '';
+  if (config.input) {
+    html += `<div class="hf-input-row"><label style="flex:1"><strong>${config.input.label || '输入'}</strong>` +
+      `<input type="text" class="stp-input" value="${escapeHtml(config.input.value || '')}" maxlength="${config.input.maxlength || 32}" ` +
+      `style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px"></label></div>`;
+    if (config.input.presets) {
+      html += `<div class="hf-presets"><span style="font-size:12px;color:var(--text-dim)">试试:</span>` +
+        config.input.presets.map(p => `<button class="hf-preset stp-preset" data-text="${escapeHtml(p.text)}">${escapeHtml(p.label || p.text)}</button>`).join('') + `</div>`;
+    }
+  }
+  html += `<div class="hf-nav">
+    <button class="hf-navbtn stp-prev">← 上一步</button>
+    <div class="hf-dots stp-dots"></div>
+    <button class="hf-navbtn stp-next">下一步 →</button>
+    <button class="hf-navbtn hf-play stp-play">▶ 自动播放</button>
+  </div>
+  <div class="hf-stage-head"><span class="hf-stage-num stp-num"></span><span class="hf-stage-title stp-title"></span></div>
+  <div class="hf-stage stp-stage"></div>`;
+  if (config.handoff) {
+    html += `<div class="hf-handoff"><span>${escapeHtml(config.handoff.note || '')}</span>` +
+      `<button class="hf-navbtn hf-real stp-handoff">${escapeHtml(config.handoff.label || '运行时真实跑 →')}</button></div>`;
+  }
+  root.innerHTML = html;
+
+  const q = s => root.querySelector(s);
+  const stage = q('.stp-stage'), numEl = q('.stp-num'), titleEl = q('.stp-title');
+  const prevB = q('.stp-prev'), nextB = q('.stp-next'), playB = q('.stp-play'), dotsEl = q('.stp-dots');
+  const ctrl = { state, go, rerender, get step() { return cur; } };
+
+  function renderDots() {
+    dotsEl.innerHTML = steps.map((s, i) => `<button class="hf-dot ${i === cur ? 'on' : ''}" data-i="${i}" title="${escapeHtml(s.title)}">${i + 1}</button>`).join('');
+    dotsEl.querySelectorAll('.hf-dot').forEach(d => d.addEventListener('click', () => { stopPlay(); go(+d.dataset.i); }));
+  }
+  function rerender() {
+    const st = steps[cur];
+    numEl.textContent = `${cur + 1} / ${steps.length}`;
+    titleEl.textContent = st.title;
+    stage.classList.remove('hf-fade'); void stage.offsetWidth; stage.classList.add('hf-fade');
+    st.render(stage, ctrl);
+    renderDots();
+    prevB.disabled = cur === 0;
+    nextB.disabled = cur === steps.length - 1;
+  }
+  function go(n) { cur = Math.max(0, Math.min(steps.length - 1, n)); rerender(); }
+  function stopPlay() { playing = false; clearInterval(timer); playB.textContent = '▶ 自动播放'; playB.classList.remove('on'); }
+
+  prevB.addEventListener('click', () => { stopPlay(); go(cur - 1); });
+  nextB.addEventListener('click', () => { stopPlay(); go(cur + 1); });
+  playB.addEventListener('click', () => {
+    if (playing) { stopPlay(); return; }
+    playing = true; playB.textContent = '⏸ 暂停'; playB.classList.add('on');
+    if (cur === steps.length - 1) go(0);
+    timer = setInterval(() => { if (cur >= steps.length - 1) { stopPlay(); return; } go(cur + 1); }, config.playMs || 2600);
+  });
+
+  if (config.input) {
+    const inp = q('.stp-input');
+    let deb = null;
+    inp.addEventListener('input', () => {
+      clearTimeout(deb);
+      deb = setTimeout(() => { stopPlay(); if (config.input.onChange) config.input.onChange(inp.value, ctrl); go(0); }, 400);
+    });
+    root.querySelectorAll('.stp-preset').forEach(b => b.addEventListener('click', () => {
+      stopPlay(); inp.value = b.dataset.text; if (config.input.onChange) config.input.onChange(b.dataset.text, ctrl); go(0);
+    }));
+    if (config.input.onChange) config.input.onChange(config.input.value || '', ctrl);
+  }
+  if (config.handoff) q('.stp-handoff').addEventListener('click', () => config.handoff.onClick(ctrl));
+
+  rerender();
+  return ctrl;
+}
+
+// 共享小工具 (概念动画通用)
+function stpHash(a, b) { const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return (x - Math.floor(x)) * 2 - 1; }
+function stpSoftmax(arr) { const m = Math.max(...arr); const e = arr.map(v => Math.exp(v - m)); const s = e.reduce((a, b) => a + b, 0); return e.map(v => v / s); }
+function stpScrollRun(targetId, setup) {
+  const t = document.getElementById(targetId);
+  if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (setup) setTimeout(setup, 700);
+}
+const CD = { blue: '99,102,241', pink: '236,72,153', teal: '20,184,166', amber: '245,158,11', green: '16,185,129', red: '239,68,68', purple: '139,92,246', cyan: '14,165,233' };
+// 一排带数字的向量格子
+function cdVec(arr, rgb, scale, fmt) {
+  scale = scale || 3;
+  return `<div class="stp-vec">` + arr.map(v => {
+    const a = Math.min(Math.abs(v) / scale, 1);
+    return `<span class="stp-vcell" style="background:rgba(${rgb},${0.1 + a * 0.8})">${fmt ? fmt(v) : (typeof v === 'number' ? v.toFixed(2) : v)}</span>`;
+  }).join('') + `</div>`;
+}
+// 带行标签的向量
+function cdVecL(label, arr, rgb, scale, fmt) {
+  return `<div class="stp-row"><span class="stp-rowlbl">${label}</span>${cdVec(arr, rgb, scale, fmt)}</div>`;
+}
+
+/* =========================================================================
+ *  §3.4.5⑫  一篇文章 → 8 个头  单步动画 (纯前端理论可视化)
+ *  10 步: token → 自回归目标 → embedding → QKV → reshape切头
+ *         → 8头并行attn → 拼接+W_O → 预测+loss → 反向梯度按头切 → 训练演化
+ * ========================================================================= */
+function initHeadFlow() {
+  const root = document.getElementById('headflow');
+  if (!root) return;
+
+  // ── 8 个头的"理想化"分工 (真实模型是涌现出来的, 这里手工编排以便教学) ──
+  const HEADS = [
+    { name: '前一词头', tag: '看 i−1 · 相邻依赖', color: '#6366f1' },
+    { name: '句首头',   tag: '看 pos 0 · 锚点',  color: '#14b8a6' },
+    { name: '自身头',   tag: '看自己 i=j',        color: '#f59e0b' },
+    { name: '构词头',   tag: '看搭配字 北↔京',    color: '#ec4899' },
+    { name: '广域头',   tag: '近似均匀 · 全局背景', color: '#8b5cf6' },
+    { name: '实词头',   tag: '跳过 的/是 等虚词',  color: '#10b981' },
+    { name: '谓语头',   tag: '看 是/动词',         color: '#ef4444' },
+    { name: '主体头',   tag: '看开头实体',         color: '#0ea5e9' },
+  ];
+  HEADS.forEach(h => { h.rgb = hfRgb(h.color); });
+
+  const FUNC  = new Set(['的', '是', '了', '把', '在', '和', '也', '就', '与', '给', '着', '过']);
+  const VERBS = new Set(['是', '发', '布', '还', '给', '有', '做']);
+  const BONDS = new Set(['中国', '首都', '北京', '苹果', '公司', '发布', '手机', '小明', '新手']);
+
+  function hfRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+  }
+  // 确定性 hash 噪声 [-1,1], 保证滑块拖动时矩阵不抖
+  function hfVal(a, b) {
+    const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+    return (x - Math.floor(x)) * 2 - 1;
+  }
+  function hfSoftmax(arr) {
+    const m = Math.max(...arr);
+    const e = arr.map(v => Math.exp(v - m));
+    const s = e.reduce((a, b) => a + b, 0);
+    return e.map(v => v / s);
+  }
+  function bond(a, b) { return BONDS.has(a + b) || BONDS.has(b + a); }
+
+  // 第 h 个头在"训练成熟"时, query i → key j 的目标分数 (j<=i)
+  function targetScore(h, i, j, toks) {
+    const cj = toks[j];
+    switch (h) {
+      case 0: return j === i - 1 ? 3.2 : (j === i ? 0.6 : 0.25);
+      case 1: return j === 0 ? 3.2 : 0.3;
+      case 2: return j === i ? 3.2 : 0.25;
+      case 3: return bond(toks[i], cj) ? 3.2 : 0.25;
+      case 4: return 1.0;
+      case 5: return FUNC.has(cj) ? 0.15 : 1.6;
+      case 6: return VERBS.has(cj) ? 3.0 : 0.3;
+      case 7: return j <= 1 ? 2.4 : 0.3;
+    }
+    return 1;
+  }
+  // maturity 0 = 随机噪声(近均匀), 1 = 清晰分工
+  function attnRow(i, h, maturity, toks) {
+    const raw = [];
+    for (let j = 0; j <= i; j++) {
+      const target = targetScore(h, i, j, toks);
+      const noise = (hfVal(h * 97 + i * 7, j * 13 + 3) + 1) / 2;
+      raw.push((1 - maturity) * (0.4 + noise * 0.8) + maturity * (target * 2.4));
+    }
+    return hfSoftmax(raw);
+  }
+
+  // ── 全局状态 ──
+  const HF = { text: '', toks: [], step: 0, selHead: 0, predPos: 0, trainStep: 6000, playing: false, timer: null };
+
+  function tokenize(text) {
+    const arr = (text || '').split('').filter(c => c.trim() !== '').slice(0, 9);
+    return arr.length >= 2 ? arr : ['中', '国', '的', '首', '都', '是', '北', '京'];
+  }
+  function fakeId(ch) { return (ch.charCodeAt(0) * 7 + 13) % 6400; }
+
+  // ── 小组件 ──
+  function tokChips(toks, hi) {
+    return toks.map((t, i) => {
+      const on = hi != null && (Array.isArray(hi) ? hi.includes(i) : hi === i);
+      return `<span class="hf-chip ${on ? 'on' : ''}"><b>${escapeHtml(t)}</b><i>pos ${i}</i></span>`;
+    }).join('');
+  }
+  function strip(seed, n, label) {
+    let h = `<div class="hf-strip">`;
+    for (let d = 0; d < n; d++) {
+      const v = hfVal(seed, d), a = Math.abs(v);
+      const col = v >= 0 ? '99,102,241' : '236,72,153';
+      h += `<span class="hf-scell" style="background:rgba(${col},${0.12 + a * 0.8})"></span>`;
+    }
+    h += `<span class="hf-strip-tail">…512维</span></div>`;
+    return label ? `<div class="hf-strip-row"><span class="hf-strip-lbl">${label}</span>${h}</div>` : h;
+  }
+  function headSplit(seed, sideLabel) {
+    let h = `<div class="hf-split">`;
+    for (let head = 0; head < 8; head++) {
+      h += `<div class="hf-split-grp" style="--hc:${HEADS[head].color}"><div class="hf-split-cells">`;
+      for (let d = 0; d < 8; d++) {
+        const v = hfVal(seed + head * 100, d);
+        h += `<span class="hf-split-c" style="background:rgba(${HEADS[head].rgb},${0.18 + Math.abs(v) * 0.75})"></span>`;
+      }
+      h += `</div><div class="hf-split-lbl">${sideLabel || 'head'} ${head}<br><i>[${head * 64}:${head * 64 + 64}]</i></div></div>`;
+    }
+    return h + `</div>`;
+  }
+  function miniHeat(h, maturity, toks, opt) {
+    opt = opt || {};
+    const L = toks.length, head = HEADS[h];
+    const cols = (opt.labels ? 'auto ' : '') + `repeat(${L},1fr)`;
+    let html = `<div class="hf-heat ${opt.big ? 'big' : ''}" style="--hc:${head.color};grid-template-columns:${cols}">`;
+    if (opt.labels) {
+      html += `<div class="hf-heat-corner"></div>`;
+      toks.forEach(t => html += `<div class="hf-heat-th">${escapeHtml(t)}</div>`);
+    }
+    for (let i = 0; i < L; i++) {
+      if (opt.labels) html += `<div class="hf-heat-rl">${escapeHtml(toks[i])}</div>`;
+      const row = attnRow(i, h, maturity, toks);
+      for (let j = 0; j < L; j++) {
+        if (j > i) { html += `<div class="hf-heat-c masked"></div>`; }
+        else {
+          const p = row[j], a = 0.06 + Math.min(p, 1) * 0.92;
+          const title = opt.labels ? `${toks[i]} → ${toks[j]}: ${(p * 100).toFixed(0)}%` : '';
+          html += `<div class="hf-heat-c" title="${title}" style="background:rgba(${head.rgb},${a})">${opt.labels && p > 0.14 ? Math.round(p * 100) : ''}</div>`;
+        }
+      }
+    }
+    return html + `</div>`;
+  }
+  // 取某 query 行里关注最多的 key
+  function topKey(i, h, maturity, toks) {
+    const row = attnRow(i, h, maturity, toks);
+    let bj = 0; row.forEach((p, j) => { if (p > row[bj]) bj = j; });
+    return { j: bj, p: row[bj] };
+  }
+
+  // ════════ 10 个步骤 ════════
+  const STEPS = [
+    { // 0
+      title: '文章 → token 序列 (tokenizer 切分)',
+      render(s) {
+        const t = HF.toks;
+        s.innerHTML = `
+          <p class="hf-say">一篇文章进来, 第一件事是被 tokenizer 切成 token。minimind 用 byte-level BPE,
+            中文大多 <b>1 字 ≈ 1 token</b> (这里按字切做演示)。</p>
+          <div class="hf-orig">原文: <b>${escapeHtml(HF.text)}</b></div>
+          <div class="hf-toks">${t.map((c, i) => `<div class="hf-tok"><span class="hf-tok-c">${escapeHtml(c)}</span><span class="hf-tok-id">id=${fakeId(c)}</span><span class="hf-tok-p">pos ${i}</span></div>`).join('')}</div>
+          <div class="hf-note">→ 得到长度 <b>${t.length}</b> 的 id 序列。<b>到这里还没有"头"</b>, 头要等进了 attention 层才出现。</div>`;
+      }
+    },
+    { // 1
+      title: '自回归: 一篇文章 = N−1 个训练目标',
+      render(s) {
+        const t = HF.toks, L = t.length;
+        let rows = '';
+        for (let k = 1; k < L; k++) {
+          rows += `<div class="hf-arrow-row">
+            <div class="hf-prefix">${tokChips(t.slice(0, k))}</div>
+            <span class="hf-pred-arrow">预测→</span>
+            <span class="hf-chip target">${escapeHtml(t[k])}</span>
+          </div>`;
+        }
+        s.innerHTML = `
+          <p class="hf-say">自回归任务的本质: <b>给前 i 个 token, 预测第 i+1 个</b>。
+            所以这一篇文章不是 1 个目标, 而是 <b>${L - 1} 个</b>独立的训练目标:</p>
+          <div class="hf-arrows">${rows}</div>
+          <div class="hf-note"><b>Loss = 这 ${L - 1} 个目标交叉熵的平均</b> —— 一次 forward 就<u>同时</u>算出全部, 不是 ${L - 1} 次 forward。
+            下面的步骤为了看得清, 聚焦其中一个位置, 但 8 个头对所有位置是并行处理的。</div>`;
+      }
+    },
+    { // 2
+      title: 'token → 512 维 hidden (embedding 查表)',
+      render(s) {
+        const last = HF.toks[HF.toks.length - 1];
+        s.innerHTML = `
+          <p class="hf-say">每个 token id 去 <code>embedding</code> 表里查出一个 <b>512 维</b>向量。以最后一个字 <b>"${escapeHtml(last)}"</b> 为例:</p>
+          ${strip(fakeId(last), 32, '"' + escapeHtml(last) + '" 的 hidden')}
+          <div class="hf-note"><b>hidden=512 是整体的, 不属于任何一个 head。</b>
+            "8 个头"这个概念这一步<u>完全还没出现</u>。每个格子是一维, 颜色=数值 (蓝正粉负)。</div>`;
+      }
+    },
+    { // 3
+      title: 'Q / K / V 投影 (一次大矩阵乘, 仍然没有头)',
+      render(s) {
+        const seed = fakeId(HF.toks[HF.toks.length - 1]);
+        s.innerHTML = `
+          <p class="hf-say">hidden 分别乘 3 个矩阵 <code>W_Q / W_K / W_V</code> (都是 512×512), 得到 Q、K、V —— 各自还是 512 维:</p>
+          ${strip(seed + 1, 32, 'Q = x·W_Q')}
+          ${strip(seed + 2, 32, 'K = x·W_K')}
+          ${strip(seed + 3, 32, 'V = x·W_V')}
+          <div class="hf-note"><b>只有 3 个矩阵, 不是 8×3=24 个。</b> 这一步是一次大矩阵乘, <u>8 个头根本还没出现</u>。
+            (minimind 用 GQA, K/V 实际是 128 维 2 头, 这里先按标准 MHA 讲)</div>`;
+      }
+    },
+    { // 4
+      title: 'reshape 切 8 头 ← "头"诞生的瞬间',
+      render(s) {
+        const seed = fakeId(HF.toks[HF.toks.length - 1]) + 1;
+        s.innerHTML = `
+          <p class="hf-say">把 512 维的 Q <code>view(L, 8, 64)</code> —— 重新理解成 <b>8 段, 每段 64 维</b>。
+            <b>这就是"8 个头"诞生的唯一一步</b>:</p>
+          <div class="hf-before">512 维 Q (切之前):</div>
+          ${strip(seed, 32)}
+          <div class="hf-split-arrow">↓ view(L, 8, 64) · 零拷贝, 没有新参数</div>
+          ${headSplit(seed, 'head')}
+          <div class="hf-note">head_0 拿走 Q 的 <code>[0:64]</code> 维, head_1 拿走 <code>[64:128]</code>… <b>不是 8 个独立网络, 是同一个 512 向量被切成 8 段。</b>
+            K、V 同样切。每个 head 内部看到全部 ${HF.toks.length} 个 token, 但只看到它们的 64 维投影。</div>`;
+      }
+    },
+    { // 5
+      title: '8 头并行算 attention (各学各的关注模式)',
+      render(s) {
+        const toks = HF.toks;
+        let grid = '';
+        for (let h = 0; h < 8; h++) {
+          grid += `<div class="hf-headcard ${h === HF.selHead ? 'sel' : ''}" data-h="${h}" style="--hc:${HEADS[h].color}">
+            <div class="hf-headcard-t"><b>head ${h}</b> ${HEADS[h].name}</div>
+            ${miniHeat(h, 1, toks)}
+            <div class="hf-headcard-tag">${HEADS[h].tag}</div>
+          </div>`;
+        }
+        const sh = HF.selHead, last = toks.length - 1;
+        const tk = topKey(last, sh, 1, toks);
+        s.innerHTML = `
+          <p class="hf-say">8 个头<u>同时</u>各算一个 ${toks.length}×${toks.length} 的 attention 矩阵 (<code>Q@Kᵀ→/√64→softmax→@V</code>)。
+            每行加起来=1。<b>点任意一个头放大看</b>:</p>
+          <div class="hf-headgrid">${grid}</div>
+          <div class="hf-enlarge">
+            <div class="hf-enlarge-t">🔍 放大: <b style="color:${HEADS[sh].color}">head ${sh} · ${HEADS[sh].name}</b> (${HEADS[sh].tag})</div>
+            ${miniHeat(sh, 1, toks, { labels: true, big: true })}
+            <div class="hf-enlarge-read">最后一个字 <b>"${escapeHtml(toks[last])}"</b> 在这个头里最关注 →
+              <b style="color:${HEADS[sh].color}">"${escapeHtml(toks[tk.j])}"</b> (${(tk.p * 100).toFixed(0)}%)</div>
+          </div>
+          <div class="hf-note">8 个矩阵互相独立, GPU 用 batched matmul <b>一次性并行</b>算完。这就是 ⑨ 里 BERT 论文实测的"语法头/指代头/句首头"的来源。</div>`;
+        s.querySelectorAll('.hf-headcard').forEach(c => c.addEventListener('click', () => { HF.selHead = +c.dataset.h; STEPS[5].render(s); }));
+      }
+    },
+    { // 6
+      title: '拼接 8 头 + W_O 混合',
+      render(s) {
+        const seed = fakeId(HF.toks[HF.toks.length - 1]) + 5;
+        s.innerHTML = `
+          <p class="hf-say">每个头算出一个 64 维输出。把 8 个 64 维 <b>拼接</b> (不是相加!) 回 512 维, 再过 <code>W_O</code> 混合:</p>
+          ${headSplit(seed, 'out')}
+          <div class="hf-split-arrow">↓ 拼接 concat → 512 维</div>
+          ${strip(seed + 99, 32, '拼接结果')}
+          <div class="hf-split-arrow">↓ W_O (512×512) 让 8 个视角互相影响</div>
+          ${strip(seed + 199, 32, 'attention 层输出')}
+          <div class="hf-note"><b>拼接 ≠ 相加 ≠ 平均。</b> 没有 W_O, 每个头的 64 维只能影响自己; 有了 W_O, 每个输出维度都是 8 个头的线性组合 —— 头之间信息才能融合。
+            这就是 W_Q/W_K/W_V/<b>W_O</b> 是 4 个核心矩阵而非 3 个的原因。</div>`;
+      }
+    },
+    { // 7
+      title: '预测下一个 token + 算 Loss',
+      render(s) {
+        const toks = HF.toks, L = toks.length;
+        if (HF.predPos > L - 2) HF.predPos = L - 2;
+        const pos = HF.predPos, truth = toks[pos + 1];
+        // 伪分布: 真值高, 几个干扰项
+        const distract = [...new Set(toks.concat(['的', '了', '。']))].filter(c => c !== truth).slice(0, 4);
+        const cand = [{ t: truth, p: 1.3, truth: true }];
+        distract.forEach((c, k) => cand.push({ t: c, p: [0.55, 0.35, 0.25, 0.18][k] || 0.12 }));
+        const sum = cand.reduce((a, c) => a + c.p, 0);   // 归一化, 让概率和=1 (softmax 的性质)
+        cand.forEach(c => c.p /= sum);
+        const pTrue = cand[0].p;
+        const loss = (-Math.log(pTrue)).toFixed(3);
+        let bars = cand.sort((a, b) => b.p - a.p).map(c => `
+          <div class="hf-pred-row ${c.truth ? 'truth' : ''}">
+            <span class="hf-pred-tok">${escapeHtml(c.t)}${c.truth ? ' ✓真值' : ''}</span>
+            <span class="hf-pred-bar"><span class="hf-pred-fill" style="width:${Math.max(c.p * 100, 3)}%"></span></span>
+            <span class="hf-pred-pct">${(c.p * 100).toFixed(0)}%</span>
+          </div>`).join('');
+        let posBtns = '';
+        for (let k = 0; k < L - 1; k++) posBtns += `<button class="hf-pos-btn ${k === pos ? 'on' : ''}" data-p="${k}">看 pos ${k}</button>`;
+        s.innerHTML = `
+          <p class="hf-say">attention 层输出继续走完所有 block, 最后 <code>LM Head</code> 在每个位置输出 vocab 上的概率分布。
+            看位置 <b>pos ${pos}</b> (前缀 "${escapeHtml(toks.slice(0, pos + 1).join(''))}") 预测下一个:</p>
+          <div class="hf-pos-pick">${posBtns}</div>
+          <div class="hf-preds">${bars}</div>
+          <div class="hf-loss">真实下一个 token = <b>"${escapeHtml(truth)}"</b> · Loss = −log(P["${escapeHtml(truth)}"]) = −log(${pTrue.toFixed(2)}) = <b>${loss}</b></div>
+          <div class="hf-note">这个 loss 就是反向传播的起点。Loss 越大 = 预测越离谱 = 下面给 8 个头的"纠正力"越大。(概率为示意值)</div>`;
+        s.querySelectorAll('.hf-pos-btn').forEach(b => b.addEventListener('click', () => { HF.predPos = +b.dataset.p; STEPS[7].render(s); }));
+      }
+    },
+    { // 8
+      title: '反向传播: 梯度按头切分',
+      render(s) {
+        const pos = HF.predPos;
+        let blocks = '';
+        for (let h = 0; h < 8; h++) {
+          const g = 0.3 + (hfVal(h * 7 + 1, pos) + 1) / 2 * 0.7;
+          const help = g > 0.6;
+          blocks += `<div class="hf-grad-blk" style="--hc:${HEADS[h].color}">
+            <div class="hf-grad-bar"><span class="hf-grad-fill" style="height:${Math.round(g * 100)}%"></span></div>
+            <div class="hf-grad-h">head ${h}</div>
+            <div class="hf-grad-mag">${(g).toFixed(2)}e−3</div>
+            <div class="hf-grad-act ${help ? 'up' : 'ex'}">${help ? '↑ 强化' : '↻ 调整'}</div>
+          </div>`;
+        }
+        s.innerHTML = `
+          <p class="hf-say"><code>loss.backward()</code> 把误差传回每个参数。关键: <code>∂loss/∂W_Q</code> 是一整块 512×512,
+            但从头的视角看, 它<b>天然按 64 维切成 8 段, 互不重叠</b>:</p>
+          <div class="hf-grad-axis">∂loss/∂W_Q 的 512 列, 按头切 8 段 ↓</div>
+          <div class="hf-grad-row">${blocks}</div>
+          <div class="hf-note">
+            <b>8 个头的梯度互相独立</b> (reshape 后通道维不重叠)。某个头若<b>帮对了</b>这次预测 → 梯度方向 = "<b>强化</b>这个关注模式";
+            若<b>没帮上</b> → 梯度方向 = "<b>换个方向</b>试试"。每一步训练, 8 个头都被<u>独立</u>地推向不同方向 —— 这就是它们会分工的力学根源。</div>`;
+      }
+    },
+    { // 9
+      title: '训练演化: 拖滑块看 8 头如何从噪声分化',
+      render(s) {
+        s.innerHTML = `
+          <p class="hf-say">这是你最想看的: <b>同一篇文章推 50 亿次, 8 个头怎么从"长得一样"变成"各有专长"?</b>
+            拖动滑块改变训练步数, 看 8 个头的 attention 矩阵实时变化:</p>
+          <div class="hf-slider-row">
+            <span>训练步数</span>
+            <input type="range" id="hfTrain" min="0" max="10000" step="100" value="${HF.trainStep}">
+            <span class="hf-step-val" id="hfTrainVal">${HF.trainStep}</span>
+          </div>
+          <div class="hf-evo-caption" id="hfEvoCap"></div>
+          <div class="hf-headgrid" id="hfEvoGrid"></div>
+          <div class="hf-note">你这一篇文章 ≈ 50 亿次推动里的 <b>1 次</b>。单次只让 8 个头各动一点点; 但 50 亿次累加, 就把它们从随机噪声分化成 8 种各司其职的专家。
+            <b>这就是"一篇文章和 8 个头的联系"。</b></div>`;
+        const slider = s.querySelector('#hfTrain'), val = s.querySelector('#hfTrainVal');
+        const grid = s.querySelector('#hfEvoGrid'), cap = s.querySelector('#hfEvoCap');
+        function paint() {
+          const step = +slider.value;
+          HF.trainStep = step;
+          val.textContent = step;
+          const m = Math.min(step / 8000, 1);
+          let g = '';
+          for (let h = 0; h < 8; h++) {
+            g += `<div class="hf-headcard" style="--hc:${HEADS[h].color}">
+              <div class="hf-headcard-t"><b>head ${h}</b> ${HEADS[h].name}</div>
+              ${miniHeat(h, m, HF.toks)}
+              <div class="hf-headcard-tag">${m > 0.4 ? HEADS[h].tag : '还没分化…'}</div>
+            </div>`;
+          }
+          grid.innerHTML = g;
+          let txt;
+          if (step < 200) txt = '🌫️ <b>第 0~100 步</b>: 8 个头全是随机噪声, 矩阵近乎均匀 —— 它们看起来<b>一模一样</b>, 还没有任何分工。';
+          else if (step < 2000) txt = '🌗 <b>~1000 步</b>: 开始混沌中冒头 —— 有的头隐约偏向"前一个字", 有的偏向"句首", 但还不稳定。';
+          else if (step < 6000) txt = '🌤️ <b>~5000 步</b>: 分工逐渐清晰 —— 前一词头/句首头/构词头各自的模式开始固定下来。';
+          else txt = '☀️ <b>~10000 步+</b>: 分工<b>完全固化</b> —— 每个头都锁定了自己的"专业", 之后 SFT 也基本不再改动它们。';
+          cap.innerHTML = txt;
+        }
+        slider.addEventListener('input', paint);
+        paint();
+      }
+    },
+  ];
+
+  // ── 导航渲染 ──
+  const dotsEl = document.getElementById('hfDots');
+  const stageEl = document.getElementById('hfStage');
+  const numEl = document.getElementById('hfStageNum');
+  const titleEl = document.getElementById('hfStageTitle');
+  const prevB = document.getElementById('hfPrev');
+  const nextB = document.getElementById('hfNext');
+  const playB = document.getElementById('hfPlay');
+
+  function renderDots() {
+    dotsEl.innerHTML = STEPS.map((st, i) => `<button class="hf-dot ${i === HF.step ? 'on' : ''}" data-i="${i}" title="${escapeHtml(st.title)}">${i + 1}</button>`).join('');
+    dotsEl.querySelectorAll('.hf-dot').forEach(d => d.addEventListener('click', () => go(+d.dataset.i)));
+  }
+  function render() {
+    const st = STEPS[HF.step];
+    numEl.textContent = `${HF.step + 1} / ${STEPS.length}`;
+    titleEl.textContent = st.title;
+    stageEl.classList.remove('hf-fade'); void stageEl.offsetWidth; stageEl.classList.add('hf-fade');
+    st.render(stageEl);
+    renderDots();
+    prevB.disabled = HF.step === 0;
+    nextB.disabled = HF.step === STEPS.length - 1;
+  }
+  function go(n) {
+    HF.step = Math.max(0, Math.min(STEPS.length - 1, n));
+    render();
+  }
+  function stopPlay() { HF.playing = false; clearInterval(HF.timer); playB.textContent = '▶ 自动播放'; playB.classList.remove('on'); }
+  function retokenize(text) { HF.text = text; HF.toks = tokenize(text); HF.selHead = 0; HF.predPos = HF.toks.length - 2; }
+
+  prevB.addEventListener('click', () => { stopPlay(); go(HF.step - 1); });
+  nextB.addEventListener('click', () => { stopPlay(); go(HF.step + 1); });
+  playB.addEventListener('click', () => {
+    if (HF.playing) { stopPlay(); return; }
+    HF.playing = true; playB.textContent = '⏸ 暂停'; playB.classList.add('on');
+    if (HF.step === STEPS.length - 1) go(0);
+    HF.timer = setInterval(() => {
+      if (HF.step >= STEPS.length - 1) { stopPlay(); return; }
+      go(HF.step + 1);
+    }, 2400);
+  });
+
+  const inputEl = document.getElementById('hfInput');
+  let debounce = null;
+  inputEl.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => { stopPlay(); retokenize(inputEl.value); go(0); }, 400);
+  });
+  root.querySelectorAll('.hf-preset').forEach(b => b.addEventListener('click', () => {
+    stopPlay(); inputEl.value = b.dataset.text; retokenize(b.dataset.text); go(0);
+  }));
+
+  // 交给运行时 §17.5
+  document.getElementById('hfRunReal').addEventListener('click', () => {
+    const target = document.getElementById('attn-trace');
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const ti = document.getElementById('traceInput'); if (ti) ti.value = HF.text;
+    const tm = document.getElementById('traceMode'); if (tm) tm.value = 'inference';
+    setTimeout(() => { const rb = document.getElementById('traceRun'); if (rb) rb.click(); }, 700);
+  });
+
+  // 初始化
+  retokenize(inputEl.value);
+  render();
+}
+
+/* =========================================================================
+ *  所有概念的单步理论动画 (复用 buildStepper)
+ *  每个 cd* 函数 = 一个概念; 用 if(!root) return 守卫, 缺 DOM 时静默跳过
+ * ========================================================================= */
+function initConceptDemos() {
+  cdRMSNorm();
+  cdRoPE();
+  cdGQA();
+  cdSwiGLU();
+  cdEmbedding();
+  cdCELoss();
+  cdBatchFlow();
+  cdLossMask();
+  cdLoRA();
+  cdDistill();
+  cdDPO();
+  cdGRPO();
+  cdMoE();
+  cdKVCache();
+  cdBackprop();
+}
+
+/* ---- §3.2 RMSNorm ---- */
+function cdRMSNorm() {
+  const root = document.getElementById('rmsnormDemo');
+  if (!root) return;
+  const PRE = {
+    normal: [0.8, -1.5, 0.3, 2.1, -0.6, 1.2, -0.9, 0.4],
+    outlier: [0.8, -1.5, 0.3, 9.0, -0.6, 1.2, -0.9, 0.4],
+    big: [5.2, 6.1, 4.8, 5.5, 6.3, 4.2, 5.9, 5.0],
+  };
+  const EPS = 1e-5;
+  const S = { x: PRE.normal.slice(), g: 1.0 };
+  function parseVec(str) {
+    const a = (str || '').split(/[,\s]+/).map(Number).filter(v => !isNaN(v)).slice(0, 10);
+    return a.length >= 2 ? a : PRE.normal.slice();
+  }
+  function calc() {
+    const x = S.x, n = x.length;
+    const sq = x.map(v => v * v);
+    const ms = sq.reduce((a, b) => a + b, 0) / n;
+    const rms = Math.sqrt(ms + EPS);
+    const normed = x.map(v => v / rms);
+    return { x, n, sq, ms, rms, normed, out: normed.map(v => v * S.g) };
+  }
+  const steps = [
+    { title: '输入: 一个 hidden 向量 x', render(s) {
+      const d = calc();
+      s.innerHTML = `<p class="hf-say">RMSNorm 作用在每个位置的 hidden 向量上 (这里 ${d.n} 维演示, 真实 512 维)。当前向量:</p>
+        ${cdVec(d.x, CD.blue)}
+        <div class="hf-note">深层残差不断累加, 向量尺度会越来越大。RMSNorm 的任务: <b>把尺度拉回 ~1</b>, 让后面层数值稳定。换个"有离群值"预设感受一下。</div>`;
+    } },
+    { title: '① 逐元素平方 x²', render(s) {
+      const d = calc();
+      s.innerHTML = `<p class="hf-say">每个分量平方 (去符号 + 放大大值):</p>
+        ${cdVecL('x', d.x, CD.blue)}<div class="stp-op">↓ 逐元素 v²</div>${cdVecL('x²', d.sq, CD.pink, 9)}
+        <div class="hf-note">平方让大分量贡献更大 —— 这就是为什么一个离群值能显著抬高 RMS。</div>`;
+    } },
+    { title: '② 求均方 mean(x²)', render(s) {
+      const d = calc();
+      s.innerHTML = `<p class="hf-say">${d.n} 个平方值取平均:</p>
+        ${cdVec(d.sq, CD.pink, 9)}<div class="stp-op">↓ Σ / ${d.n}</div>
+        <div class="stp-scalar">mean(x²) = <b>${d.ms.toFixed(4)}</b></div>
+        <div class="hf-note">一个标量概括"这个向量整体多大"。LayerNorm 这里要先<b>减均值</b>, RMSNorm <b>省掉</b>这步。</div>`;
+    } },
+    { title: '③ 加 eps 开方 = RMS', render(s) {
+      const d = calc();
+      s.innerHTML = `<p class="hf-say">加极小 eps 防除零, 再开平方根:</p>
+        <div class="stp-scalar">RMS = √(${d.ms.toFixed(4)} + 1e-5) = <b>${d.rms.toFixed(4)}</b></div>
+        <div class="hf-note">RMS = 这个向量的"典型幅度", 下一步做分母。</div>`;
+    } },
+    { title: '④ x / RMS → 尺度归一', render(s) {
+      const d = calc();
+      const before = Math.sqrt(d.x.reduce((a, v) => a + v * v, 0) / d.n);
+      const after = Math.sqrt(d.normed.reduce((a, v) => a + v * v, 0) / d.n);
+      s.innerHTML = `<p class="hf-say">每个分量除以 RMS:</p>
+        ${cdVecL('x', d.x, CD.blue)}<div class="stp-op">↓ ÷ ${d.rms.toFixed(3)}</div>${cdVecL('x/RMS', d.normed, CD.teal)}
+        <div class="stp-scalar">归一前 RMS = ${before.toFixed(3)} → 归一后 = <b>${after.toFixed(3)}</b> ≈ 1</div>
+        <div class="hf-note">无论输入多大, 输出尺度都被拉到 ~1。这就是 RMSNorm 的核心作用。</div>`;
+    } },
+    { title: '⑤ × g (唯一可学习参数)', render(s) {
+      const d = calc();
+      s.innerHTML = `<p class="hf-say">最后乘可学习增益 g (每维一个, 初始=1)。这里用标量 g 演示, 拖动看:</p>
+        <div class="hf-slider-row"><span>g</span><input type="range" class="rms-g" min="0.3" max="2.5" step="0.1" value="${S.g}"><span class="hf-step-val rms-gv">${S.g.toFixed(1)}</span></div>
+        ${cdVecL('x/RMS', d.normed, CD.teal)}<div class="stp-op">↓ × g</div><div class="rms-outwrap">${cdVecL('输出', d.out, CD.amber)}</div>
+        <div class="hf-note">g 是 norm 里<b>唯一</b>能学的参数 —— 模型用它决定"哪些维度要放大/缩小"。训练初 g≈1, 训练后各维 g 不同。</div>`;
+      const sl = s.querySelector('.rms-g'), gv = s.querySelector('.rms-gv'), wrap = s.querySelector('.rms-outwrap');
+      sl.addEventListener('input', () => { S.g = +sl.value; gv.textContent = S.g.toFixed(1); wrap.innerHTML = cdVecL('输出', calc().out, CD.amber); });
+    } },
+    { title: '⑥ RMSNorm vs LayerNorm', render(s) {
+      s.innerHTML = `<table class="data-table"><thead><tr><th></th><th>LayerNorm</th><th>RMSNorm</th></tr></thead><tbody>
+        <tr><td>减均值</td><td>✅ 要</td><td>❌ 省掉</td></tr>
+        <tr><td>除以</td><td>标准差</td><td>均方根 RMS</td></tr>
+        <tr><td>可学习参数</td><td>g + b</td><td>只有 g</td></tr>
+        <tr><td>速度</td><td>慢一点</td><td><b>更快</b></td></tr></tbody></table>
+        <div class="hf-note">LLaMA / Qwen / minimind 全用 RMSNorm: 效果几乎一样但更快更省。</div>`;
+    } },
+  ];
+  buildStepper(root, {
+    state: S,
+    input: {
+      label: 'hidden 向量 (逗号分隔, 试试加离群值 9)', value: PRE.normal.join(', '),
+      presets: [{ text: PRE.normal.join(', '), label: '正常向量' }, { text: PRE.outlier.join(', '), label: '有离群值' }, { text: PRE.big.join(', '), label: '全大值' }],
+      onChange: (val) => { S.x = parseVec(val); },
+    },
+    handoff: { note: '真实模型里每层 hidden 范数就是被 RMSNorm 控制的:', label: '🎬 §17.5 看每层范数 →', onClick: () => stpScrollRun('attn-trace') },
+    steps,
+  });
+}
+
+/* ---- §3.3 RoPE 旋转编码 ---- */
+function cdRoPE() {
+  const root = document.getElementById('ropeStepDemo');
+  if (!root) return;
+  const S = { pos: 4 };
+  const BASE = 10000, D = 8;                  // 演示用 8 维 = 4 个旋转对
+  const thetas = [0, 1, 2, 3].map(i => Math.pow(BASE, -2 * i / D));   // 每对的频率
+  const Q = [0.85, 0.35];                     // 演示用的一个 2D 子向量 (q_a, q_b)
+  function rot(qa, qb, ang) { const c = Math.cos(ang), s = Math.sin(ang); return [qa * c - qb * s, qa * s + qb * c]; }
+  function svg(qa, qb, ang, col) {
+    const cx = 70, cy = 70, R = 52;
+    const x1 = cx + qa * R, y1 = cy - qb * R;
+    const [ra, rb] = rot(qa, qb, ang);
+    const x2 = cx + ra * R, y2 = cy - rb * R;
+    return `<svg width="140" height="140" viewBox="0 0 140 140">
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="var(--border)"/>
+      <line x1="${cx}" y1="${cy}" x2="${cx + R}" y2="${cy}" stroke="var(--border)" stroke-dasharray="2 2"/>
+      <line x1="${cx}" y1="${cy}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="rgba(${CD.blue},.5)" stroke-width="2"/>
+      <line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgb(${col})" stroke-width="2.5"/>
+      <circle cx="${x2.toFixed(1)}" cy="${y2.toFixed(1)}" r="4" fill="rgb(${col})"/>
+    </svg>`;
+  }
+  const steps = [
+    { title: '动机: attention 对"顺序"天生无感', render(s) {
+      s.innerHTML = `<p class="hf-say">纯 attention 是<b>对称</b>的: 把句子的 token 打乱, Q·K 分数完全不变 —— 模型根本不知道谁在前谁在后。
+        必须<b>额外注入位置信息</b>。RoPE 的做法: <b>不加位置向量, 而是把 Q/K 按位置"旋转"一个角度</b>。</p>
+        <div class="hf-note">为什么旋转好? 因为旋转后, 两个向量的内积会<b>自动只依赖它们的相对位置差</b> —— 这正是注意力想要的 (第 ⑤ 步证明)。</div>`;
+    } },
+    { title: '① Q 向量两两配对成 2D 点', render(s) {
+      s.innerHTML = `<p class="hf-say">把 ${D} 维的 Q 向量按相邻两维配成 ${D / 2} 个 2D 对: (q₀,q₁), (q₂,q₃)…每对独立旋转。</p>
+        ${cdVecL('Q (8维)', [Q[0], Q[1], 0.6, -0.4, 0.2, 0.7, -0.5, 0.3], CD.blue)}
+        <div class="stp-row"><span class="stp-tag" style="border-color:#6366f1">对0 (q₀,q₁)</span><span class="stp-tag">对1 (q₂,q₃)</span><span class="stp-tag">对2</span><span class="stp-tag">对3</span></div>
+        <div class="hf-note">每个对有自己的旋转频率 θᵢ。下面聚焦"对0"看它怎么转。</div>`;
+    } },
+    { title: '② 旋转角度 = 位置 m × θᵢ', render(s) {
+      const ang = S.pos * thetas[0];
+      s.innerHTML = `<p class="hf-say">对0 在 2D 平面被旋转, 角度 = 位置 m × θ₀。拖动位置 m 看向量转动:</p>
+        <div class="hf-slider-row"><span>位置 m</span><input type="range" class="rope-pos" min="0" max="32" value="${S.pos}"><span class="hf-step-val rope-posv">${S.pos}</span></div>
+        <div class="stp-row" style="justify-content:center"><div class="rope-svgwrap">${svg(Q[0], Q[1], ang, CD.amber)}</div>
+        <div><div class="stp-scalar rope-ang">角度 = ${S.pos} × ${thetas[0].toFixed(3)} = <b>${(ang).toFixed(2)} rad</b></div>
+        <div style="font-size:12px;color:var(--text-dim);margin-top:6px">蓝=原始 Q, 橙=旋转后 Q′</div></div></div>
+        <div class="hf-note">位置越大, 转得越多。位置 0 不转 (原始)。这就是"位置"被编码进向量方向的方式。</div>`;
+      const sl = s.querySelector('.rope-pos'), pv = s.querySelector('.rope-posv'), wrap = s.querySelector('.rope-svgwrap'), av = s.querySelector('.rope-ang');
+      sl.addEventListener('input', () => { S.pos = +sl.value; pv.textContent = S.pos; const a = S.pos * thetas[0]; wrap.innerHTML = svg(Q[0], Q[1], a, CD.amber); av.innerHTML = `角度 = ${S.pos} × ${thetas[0].toFixed(3)} = <b>${a.toFixed(2)} rad</b>`; });
+    } },
+    { title: '③ 不同对的转速不同 (多频率)', render(s) {
+      let cells = thetas.map((th, i) => {
+        const ang = S.pos * th;
+        return `<div style="text-align:center">${svg(Q[0], Q[1], ang, [CD.blue, CD.teal, CD.amber, CD.pink][i])}<div style="font-size:11px;color:var(--text-dim)">对${i} · θ=${th.toFixed(3)}<br>转 ${(ang).toFixed(2)} rad</div></div>`;
+      }).join('');
+      s.innerHTML = `<p class="hf-say">同样位置 m=${S.pos}, 4 个对因为 θᵢ 不同而转不同角度:</p>
+        <div class="stp-row" style="justify-content:space-around">${cells}</div>
+        <div class="hf-note"><b>高频对 (θ大) 转得快</b> → 编码局部/近距离关系; <b>低频对 (θ小) 转得慢</b> → 编码长程关系。
+        这就是为什么 RoPE 能同时处理近和远的位置依赖。</div>`;
+    } },
+    { title: '④ 关键: 内积只依赖"相对位置" m−n', render(s) {
+      const th = thetas[1];
+      // <R(m)q, R(n)k> 只依赖 m-n
+      function dotAt(m, n) { const [a1, b1] = rot(Q[0], Q[1], m * th); const [a2, b2] = rot(0.6, 0.5, n * th); return a1 * a2 + b1 * b2; }
+      const d1 = dotAt(5, 3), d2 = dotAt(7, 5), d3 = dotAt(10, 8);
+      s.innerHTML = `<p class="hf-say">这是 RoPE 的<b>精髓</b>: 旋转后的 Q 和 K 做内积, 结果<b>只跟位置差 (m−n) 有关</b>, 跟绝对位置无关。验证 (都是 m−n=2):</p>
+        <div class="stp-scalar">⟨Q′(m=5), K′(n=3)⟩ = <b>${d1.toFixed(4)}</b></div><br>
+        <div class="stp-scalar">⟨Q′(m=7), K′(n=5)⟩ = <b>${d2.toFixed(4)}</b></div><br>
+        <div class="stp-scalar">⟨Q′(m=10), K′(n=8)⟩ = <b>${d3.toFixed(4)}</b></div>
+        <div class="hf-note">三个内积<b>完全相等</b> (差 ${(Math.abs(d1 - d2)).toExponential(1)})! 绝对位置变了, 但相对差都是 2 → 注意力分数一样。
+        这就是相对位置编码, 也是 RoPE 能<b>外推到训练时没见过的长度</b>的根基。</div>`;
+    } },
+    { title: '⑤ 长度外推 + minimind 配置', render(s) {
+      s.innerHTML = `<p class="hf-say">因为只依赖相对位置, 训练时见过的"位置差"模式可以推广到更长序列。YaRN 等方法进一步缩放 θ 来外推:</p>
+        <table class="data-table"><thead><tr><th>配置</th><th>值</th><th>含义</th></tr></thead><tbody>
+        <tr><td><code>rope_theta</code></td><td>1e6</td><td>minimind 用大 base, 对长上下文更友好</td></tr>
+        <tr><td>作用对象</td><td>只在 Q / K</td><td>V 不旋转 (V 是"内容", 不需要位置)</td></tr>
+        <tr><td>外推</td><td>YaRN 缩放</td><td>训练 2K → 推理 32K+</td></tr></tbody></table>
+        <div class="hf-note">RoPE 是目前几乎所有主流 LLM (LLaMA/Qwen/minimind) 的标配位置编码。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '运行时看真实 Q/K 的注意力 (含位置效应):', label: '🎬 §17.5 注意力追踪 →', onClick: () => stpScrollRun('attn-trace') } });
+}
+
+/* ---- §3.5 GQA 分组查询注意力 ---- */
+function cdGQA() {
+  const root = document.getElementById('gqaDemo');
+  if (!root) return;
+  const S = { nkv: 2 };
+  const QC = '99,102,241';
+  const KVCOLORS = ['20,184,166', '236,72,153', '245,158,11', '139,92,246', '14,165,233', '16,185,129', '239,68,68', '124,58,237'];
+  function headRow(label, n, colorFn) {
+    let h = `<div class="stp-row"><span class="stp-rowlbl">${label}</span><div class="gqa-heads">`;
+    for (let i = 0; i < n; i++) h += `<span class="gqa-h" style="background:rgba(${colorFn(i)},.25);border-color:rgb(${colorFn(i)})">${i}</span>`;
+    return h + `</div></div>`;
+  }
+  function pairing(nkv) {
+    const rep = 8 / nkv;
+    let h = `<div class="stp-row"><span class="stp-rowlbl">8 Q 头</span><div class="gqa-heads">`;
+    for (let i = 0; i < 8; i++) { const g = Math.floor(i / rep); h += `<span class="gqa-h" style="background:rgba(${KVCOLORS[g]},.25);border-color:rgb(${KVCOLORS[g]})">Q${i}</span>`; }
+    h += `</div></div><div class="stp-row"><span class="stp-rowlbl">${nkv} KV 头</span><div class="gqa-heads">`;
+    for (let g = 0; g < nkv; g++) h += `<span class="gqa-h" style="background:rgba(${KVCOLORS[g]},.4);border-color:rgb(${KVCOLORS[g]})">KV${g}</span>`;
+    return h + `</div></div>`;
+  }
+  const steps = [
+    { title: '问题: KV-Cache 显存爆炸', render(s) {
+      s.innerHTML = `<p class="hf-say">推理时为了不重复计算, 每个 token 的 K 和 V 都要<b>缓存</b>下来 (KV-Cache)。
+        头越多、序列越长, 缓存越大 —— 长上下文推理时这是<b>主要显存开销</b>。</p>
+        <div class="hf-note">能不能让多个 Q 头<b>共享</b>同一份 K/V? 这样缓存就能成倍缩小。这就是 GQA 的动机。</div>`;
+    } },
+    { title: '① MHA: 8 Q + 8 KV (满配)', render(s) {
+      s.innerHTML = `<p class="hf-say">标准多头注意力 (MHA): 每个 Q 头配<b>独立</b>的 K/V 头, 1:1。</p>
+        ${headRow('8 Q 头', 8, () => QC)}${headRow('8 KV 头', 8, i => KVCOLORS[i])}
+        <div class="hf-note">质量最好, 但 KV-Cache 最大 (8 份)。</div>`;
+    } },
+    { title: '② GQA: 8 Q + 2 KV (minimind)', render(s) {
+      s.innerHTML = `<p class="hf-say">minimind 用 GQA: 8 个 Q 头分成 2 组, 每组 4 个 Q 共享 1 份 K/V (颜色相同=共享同一份 KV):</p>
+        ${pairing(2)}
+        <div class="hf-note">Q0~Q3 用 KV0, Q4~Q7 用 KV1。KV-Cache 从 8 份 → <b>2 份</b>, 直接省 4×。</div>`;
+    } },
+    { title: '③ repeat_kv: 把 2 份复制成 8 份', render(s) {
+      s.innerHTML = `<p class="hf-say">计算时为了让每个 Q 都有配对的 K/V, 代码用 <code>repeat_kv(xk, n_rep=4)</code> 把 2 份 KV <b>复制</b>成 8 份:</p>
+        ${headRow('2 KV 头', 2, i => KVCOLORS[i])}
+        <div class="stp-op">↓ repeat_kv(n_rep = 8/2 = 4) 复制</div>
+        ${headRow('复制成 8', 8, i => KVCOLORS[Math.floor(i / 4)])}
+        <div class="hf-note"><b>注意: 复制只发生在计算时, 缓存里仍然只存 2 份</b> —— 省显存的同时让矩阵乘法能并行。</div>`;
+    } },
+    { title: '④ 交互: 调 KV 头数看显存', render(s) {
+      const rep = 8 / S.nkv;
+      const cacheMB = (S.nkv * 64 * 2 * 2 * 4096 / 1e6).toFixed(1);   // nkv*head_dim*(K+V)*bytes*seq 粗略
+      s.innerHTML = `<p class="hf-say">点按钮改变 KV 头数, 看分组和 KV-Cache 大小 (4096 token 序列, 粗略估算):</p>
+        <div class="stp-row">${[1, 2, 4, 8].map(n => `<button class="hf-navbtn gqa-nkv ${n === S.nkv ? 'on' : ''}" data-n="${n}">${n} KV ${n === 1 ? '(MQA)' : n === 8 ? '(MHA)' : ''}</button>`).join('')}</div>
+        ${pairing(S.nkv)}
+        <div class="stp-scalar">每组 ${rep} 个 Q 共享 1 KV · KV-Cache ≈ <b>${cacheMB} MB/层</b> · 相对 MHA 省 <b>${(8 / S.nkv).toFixed(0)}×</b></div>
+        <div class="hf-note">${S.nkv === 1 ? '⚠️ MQA (1 KV): 显存最省但质量略降' : S.nkv === 8 ? 'MHA (8 KV): 质量最好但最费显存' : '✅ GQA: 显存和质量的甜蜜点 (minimind 选 2)'}</div>`;
+      s.querySelectorAll('.gqa-nkv').forEach(b => b.addEventListener('click', () => { S.nkv = +b.dataset.n; steps[4].render(s); }));
+    } },
+    { title: '⑤ 谱系: MHA — GQA — MQA', render(s) {
+      s.innerHTML = `<table class="data-table"><thead><tr><th>方案</th><th>KV 头</th><th>KV-Cache</th><th>质量</th></tr></thead><tbody>
+        <tr><td>MHA</td><td>8 (=Q)</td><td>大 (1×)</td><td>最好</td></tr>
+        <tr><td><b>GQA (minimind)</b></td><td>2</td><td><b>省 4×</b></td><td>几乎不降</td></tr>
+        <tr><td>MQA</td><td>1</td><td>省 8×</td><td>略降</td></tr></tbody></table>
+        <div class="hf-note">LLaMA-2 70B / Qwen 等大模型都用 GQA。它是"长上下文时代"的标配。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '运行时看真实 8 个 Q 头的注意力:', label: '🎬 §17.5 per-head 热力图 →', onClick: () => stpScrollRun('attn-trace') } });
+}
+
+/* ---- §3.6 SwiGLU FFN ---- */
+function cdSwiGLU() {
+  const root = document.getElementById('swigluDemo');
+  if (!root) return;
+  const x = [0.7, -1.1, 0.4, 0.9];
+  function silu(z) { return z / (1 + Math.exp(-z)); }
+  // 伪权重: 用 hash 造 intermediate=8 维的 gate_pre 和 up
+  const gatePre = Array.from({ length: 8 }, (_, j) => +(x.reduce((a, v, i) => a + v * stpHash(i + 1, j + 1), 0)).toFixed(2));
+  const up = Array.from({ length: 8 }, (_, j) => +(x.reduce((a, v, i) => a + v * stpHash(i + 7, j + 3), 0)).toFixed(2));
+  const gate = gatePre.map(silu);
+  const prod = gate.map((g, j) => +(g * up[j]).toFixed(2));
+  const steps = [
+    { title: '标准 FFN vs SwiGLU: 一条路 vs 两条路', render(s) {
+      s.innerHTML = `<p class="hf-say">标准 FFN 只有一条路: <code>down(act(up·x))</code>。SwiGLU 把它拆成<b>两条平行路</b> —— 一条做内容 (up), 一条做<b>门 (gate)</b>:</p>
+        <pre class="tree"><code>标准:  x ──→ W_up ──→ 激活 ──→ W_down ──→ 输出
+SwiGLU: x ─┬─→ W_gate ─→ SiLU ─┐
+           └─→ W_up ──────────→ ⊙ ─→ W_down ─→ 输出</code></pre>
+        <div class="hf-note">关键多出来的是那个 <b>⊙ (逐元素相乘)</b> 门控。下面一步步看。</div>`;
+    } },
+    { title: '① 两路投影: gate 和 up', render(s) {
+      s.innerHTML = `<p class="hf-say">输入 x 同时过两个矩阵, 各得一个 intermediate 向量 (这里 8 维):</p>
+        ${cdVecL('x', x, CD.blue)}
+        ${cdVecL('gate=Wg·x', gatePre, CD.purple, 3)}
+        ${cdVecL('up=Wu·x', up, CD.teal, 3)}
+        <div class="hf-note">两路用<b>不同</b>的权重矩阵, 所以学到不同的东西: gate 路将决定"放行多少", up 路提供"放行什么"。</div>`;
+    } },
+    { title: '② SiLU(gate) — 造出"门"', render(s) {
+      s.innerHTML = `<p class="hf-say">gate 路过 SiLU 激活: <code>SiLU(z)=z·σ(z)</code>。负值被压到接近 0 (门关), 正值近似保留 (门开):</p>
+        ${cdVecL('gate', gatePre, CD.purple, 3)}<div class="stp-op">↓ SiLU</div>${cdVecL('SiLU(gate)', gate, CD.amber, 2)}
+        <div class="hf-note">看那些<b>负的 gate</b> → SiLU 后接近 0 → 对应维度的"门"基本<b>关闭</b>。这是一个软开关。</div>`;
+    } },
+    { title: '③ gate ⊙ up — 逐元素门控', render(s) {
+      let rows = gate.map((g, j) => {
+        const closed = Math.abs(g) < 0.15;
+        return `<div class="stp-row" style="gap:6px"><span class="stp-vcell" style="min-width:60px;background:rgba(${CD.amber},${0.1 + Math.min(Math.abs(g) / 2, 1) * 0.8})">${g.toFixed(2)}</span><span style="color:var(--text-dim)">×</span><span class="stp-vcell" style="min-width:60px;background:rgba(${CD.teal},.2)">${up[j].toFixed(2)}</span><span style="color:var(--text-dim)">=</span><span class="stp-vcell" style="min-width:60px;background:rgba(${CD.green},${0.1 + Math.min(Math.abs(prod[j]) / 2, 1) * 0.8})">${prod[j].toFixed(2)}</span>${closed ? '<span style="color:var(--bad);font-size:11px">← 门近乎关闭</span>' : ''}</div>`;
+      }).join('');
+      s.innerHTML = `<p class="hf-say">两路逐元素相乘。门 (SiLU 后) 接近 0 的维度, 把 up 的信息<b>掐断</b>:</p>
+        ${rows}
+        <div class="hf-note">这就是"门控"的物理含义: 模型<b>自己学</b>哪些信息该放行、哪些该挡住 —— 比固定激活函数表达力强得多。</div>`;
+    } },
+    { title: '④ W_down 投回 hidden', render(s) {
+      const out = x.map((_, i) => +(prod.reduce((a, p, j) => a + p * stpHash(j + 2, i + 5), 0)).toFixed(2));
+      s.innerHTML = `<p class="hf-say">门控后的 8 维 intermediate 经 W_down 投回 hidden 维度:</p>
+        ${cdVecL('gate⊙up', prod, CD.green, 2)}<div class="stp-op">↓ W_down</div>${cdVecL('FFN 输出', out, CD.blue, 2)}
+        <div class="hf-note">输出加回残差流。intermediate 维度通常是 hidden 的 <b>8/3 倍</b> (SwiGLU 的经验值), minimind 也按此设。</div>`;
+    } },
+    { title: '⑤ 为什么 SwiGLU 更好', render(s) {
+      s.innerHTML = `<table class="data-table"><thead><tr><th></th><th>ReLU/GELU FFN</th><th>SwiGLU</th></tr></thead><tbody>
+        <tr><td>结构</td><td>一条路 + 固定激活</td><td>两条路 + 学习门控</td></tr>
+        <tr><td>表达力</td><td>较弱</td><td><b>更强</b> (门控可选择性放行)</td></tr>
+        <tr><td>参数</td><td>2 个矩阵</td><td>3 个矩阵 (gate/up/down)</td></tr>
+        <tr><td>采用</td><td>老模型</td><td>LLaMA/Qwen/minimind</td></tr></tbody></table>
+        <div class="hf-note">代价是多一个矩阵 (参数变多), 但同等算力下质量更高, 已成主流。</div>`;
+    } },
+  ];
+  buildStepper(root, { steps, handoff: { note: '运行时看每层 FFN 真实改写了多少 (FFN delta):', label: '🎬 §17.5 看 FFN delta →', onClick: () => stpScrollRun('attn-trace') } });
+}
+
+/* ---- §3.8 Embedding ---- */
+function cdEmbedding() {
+  const root = document.getElementById('embeddingDemo');
+  if (!root) return;
+  const S = { maturity: 1 };
+  // 词 + 语义坐标 (geo / animal / royal / number)
+  const WORDS = { '中': [1, 0, .1, 0], '国': [.92, .05, .2, 0], '北': [.75, 0, .35, 0], '京': [.72, 0, .4, 0], '猫': [0, 1, 0, .05], '狗': [.02, .95, .05, 0], '三': [.05, 0, 0, 1] };
+  const KEYS = Object.keys(WORDS);
+  function fakeId(ch) { return (ch.charCodeAt(0) * 7 + 13) % 6400; }
+  function emb(ch, m) { const sem = WORDS[ch]; const base = [.4, .4, .4, .4]; return sem.map((v, i) => base[i] * (1 - m) + v * m + stpHash(ch.charCodeAt(0), i) * 0.05); }
+  function cos(a, b) { const d = a.reduce((s, v, i) => s + v * b[i], 0); const na = Math.sqrt(a.reduce((s, v) => s + v * v, 0)), nb = Math.sqrt(b.reduce((s, v) => s + v * v, 0)); return d / (na * nb + 1e-9); }
+  const steps = [
+    { title: 'char → token id (查词表)', render(s) {
+      s.innerHTML = `<p class="hf-say">第一步: 每个字符在 tokenizer 词表里查到一个整数 id。</p>
+        <div class="stp-row">${KEYS.slice(0, 4).map(c => `<div class="hf-tok"><span class="hf-tok-c">${c}</span><span class="hf-tok-id">id=${fakeId(c)}</span></div>`).join('')}</div>
+        <div class="hf-note">id 只是个编号, 本身没有任何"含义"。含义在下一步的 embedding 向量里。</div>`;
+    } },
+    { title: '① id → embedding 表查行', render(s) {
+      s.innerHTML = `<p class="hf-say">embedding 是一张 <code>(vocab=6400, 512)</code> 的大表。用 id 直接<b>查出第 id 行</b> —— 这是 O(1) 查表, <b>不是矩阵乘法</b>:</p>
+        <pre class="tree"><code>embedding 表 (6400 × 512):
+  行 0     [ ... 512 个数 ... ]
+  行 ${fakeId('中')}  [ ← "中" 的向量 ]   ← 查这一行
+  ...
+  行 6399  [ ... ]</code></pre>
+        <div class="hf-note">所以 embedding 层的参数量 = 6400 × 512 ≈ 328 万, 占 26M 模型的一大块。</div>`;
+    } },
+    { title: '② 得到 512 维向量', render(s) {
+      const v = emb('中', 1);
+      s.innerHTML = `<p class="hf-say">"中" 查表得到它的 512 维向量 (这里显示语义前几维示意):</p>
+        ${cdVecL('"中"', v.concat([0.1, -0.2, 0.3, 0.05]), CD.blue, 1)}
+        <div class="hf-note">这个向量就是"中"进入 Transformer 的<b>起点</b>。后面每一层都在改写它。</div>`;
+    } },
+    { title: '③ 相似的词, 向量更近', render(s) {
+      const pairs = [['中', '国'], ['北', '京'], ['猫', '狗'], ['中', '猫'], ['国', '三']];
+      let rows = pairs.map(([a, b]) => {
+        const c = cos(emb(a, S.maturity), emb(b, S.maturity));
+        return `<div class="stp-row"><span class="stp-rowlbl">${a} ↔ ${b}</span><div class="hf-pred-bar" style="max-width:260px"><div class="hf-pred-fill" style="width:${Math.max(c * 100, 2)}%"></div></div><span class="hf-pred-pct">${c.toFixed(2)}</span></div>`;
+      }).join('');
+      s.innerHTML = `<p class="hf-say">向量空间里, <b>语义相近的词余弦相似度高</b>。看几对的相似度:</p>${rows}
+        <div class="hf-note">中↔国、北↔京、猫↔狗 高 (相关); 中↔猫、国↔三 低 (无关)。模型靠这个"几何"理解词义。</div>`;
+    } },
+    { title: '④ 这些向量是"学"出来的', render(s) {
+      s.innerHTML = `<p class="hf-say">训练前 embedding 是<b>随机</b>的 (所有词都差不多近)。训练中, 出现在相似上下文的词被推到一起。拖滑块看"训练成熟度":</p>
+        <div class="hf-slider-row"><span>训练成熟度</span><input type="range" class="emb-m" min="0" max="100" value="${S.maturity * 100}"><span class="hf-step-val emb-mv">${(S.maturity * 100).toFixed(0)}%</span></div>
+        <div class="emb-simwrap"></div>
+        <div class="hf-note">成熟度=0 时所有相似度都≈1 (向量挤在一起, 没区分); 成熟度→100% 时相关词高、无关词低 —— 语义结构<b>浮现</b>出来。</div>`;
+      const sl = s.querySelector('.emb-m'), mv = s.querySelector('.emb-mv'), wrap = s.querySelector('.emb-simwrap');
+      function paint() {
+        const pairs = [['中', '国'], ['猫', '狗'], ['中', '猫']];
+        wrap.innerHTML = pairs.map(([a, b]) => { const c = cos(emb(a, S.maturity), emb(b, S.maturity)); return `<div class="stp-row"><span class="stp-rowlbl">${a} ↔ ${b}</span><div class="hf-pred-bar" style="max-width:260px"><div class="hf-pred-fill" style="width:${Math.max(c * 100, 2)}%"></div></div><span class="hf-pred-pct">${c.toFixed(2)}</span></div>`; }).join('');
+      }
+      sl.addEventListener('input', () => { S.maturity = +sl.value / 100; mv.textContent = sl.value + '%'; paint(); });
+      paint();
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '运行时浏览真实的 6400 个 token 和它们的 embedding:', label: '🎬 §17.3 词表浏览器 →', onClick: () => stpScrollRun('e2e-vocab') } });
+}
+
+/* ---- §6.1 交叉熵 / next-token loss ---- */
+function cdCELoss() {
+  const root = document.getElementById('celossDemo');
+  if (!root) return;
+  const CANDS = ['北京', '上海', '中国', '城市', '。', '的'];
+  const S = { logits: [3.2, 1.1, 2.0, 0.4, -0.5, 0.8], trueIdx: 0 };
+  function probs() { return stpSoftmax(S.logits); }
+  const steps = [
+    { title: '模型输出 logits (每个候选词一个分数)', render(s) {
+      s.innerHTML = `<p class="hf-say">走完所有层, LM Head 给词表里每个词一个原始分数 (logit)。演示用 6 个候选 (真实是 6400 个):</p>
+        ${CANDS.map((c, i) => `<div class="stp-row"><span class="stp-rowlbl">${c}</span><span class="stp-scalar" style="padding:4px 10px">logit = <b>${S.logits[i].toFixed(2)}</b></span></div>`).join('')}
+        <div class="hf-note">logit 越大 = 模型越觉得"下一个词是它"。但 logit 不是概率 (可正可负、不归一)。下一步 softmax。</div>`;
+    } },
+    { title: '① softmax → 概率分布', render(s) {
+      const p = probs();
+      s.innerHTML = `<p class="hf-say">softmax 把 logits 变成和为 1 的概率: <code>p_i = e^{z_i} / Σe^{z_j}</code></p>
+        ${CANDS.map((c, i) => `<div class="stp-row"><span class="stp-rowlbl">${c}</span><div class="hf-pred-bar" style="max-width:280px"><div class="hf-pred-fill" style="width:${Math.max(p[i] * 100, 1.5)}%"></div></div><span class="hf-pred-pct">${(p[i] * 100).toFixed(1)}%</span></div>`).join('')}
+        <div class="stp-scalar">Σ = <b>${(p.reduce((a, b) => a + b, 0)).toFixed(3)}</b> = 1 ✓</div>
+        <div class="hf-note">大 logit 经指数放大后占大头。这就是模型预测的"下一个词概率分布"。</div>`;
+    } },
+    { title: '② 取真实下一个词的概率', render(s) {
+      const p = probs();
+      s.innerHTML = `<p class="hf-say">训练数据告诉我们真实的下一个词是 <b>"${CANDS[S.trueIdx]}"</b>。只看模型给它的概率:</p>
+        ${CANDS.map((c, i) => `<div class="stp-row"><span class="stp-rowlbl" style="color:${i === S.trueIdx ? 'var(--good)' : 'var(--text-dim)'}">${c}${i === S.trueIdx ? ' ✓真值' : ''}</span><div class="hf-pred-bar" style="max-width:280px"><div class="hf-pred-fill" style="width:${Math.max(p[i] * 100, 1.5)}%;${i === S.trueIdx ? 'background:linear-gradient(90deg,var(--good),var(--grad-3))' : ''}"></div></div><span class="hf-pred-pct">${(p[i] * 100).toFixed(1)}%</span></div>`).join('')}
+        <div class="stp-scalar">p_true = P["${CANDS[S.trueIdx]}"] = <b>${(p[S.trueIdx] * 100).toFixed(1)}%</b></div>
+        <div class="hf-note">交叉熵只关心<b>这一个数</b>: 模型给正确答案的概率。其他词的概率只通过 softmax 间接影响它。</div>`;
+    } },
+    { title: '③ loss = −log(p_true), 拖滑块感受', render(s) {
+      const p = probs();
+      const loss = -Math.log(p[S.trueIdx]);
+      s.innerHTML = `<p class="hf-say">loss = −log(p_true)。拖动真值词 "${CANDS[S.trueIdx]}" 的 logit, 看概率升高、loss 降低:</p>
+        <div class="hf-slider-row"><span>"${CANDS[S.trueIdx]}" 的 logit</span><input type="range" class="ce-l" min="-2" max="8" step="0.2" value="${S.logits[S.trueIdx]}"><span class="hf-step-val ce-lv">${S.logits[S.trueIdx].toFixed(1)}</span></div>
+        <div class="ce-out">
+          <div class="stp-scalar">p_true = <b class="ce-p">${(p[S.trueIdx] * 100).toFixed(1)}%</b></div>
+          <div class="stp-scalar">loss = −log(p_true) = <b class="ce-loss">${loss.toFixed(3)}</b></div>
+        </div>
+        <div class="hf-note">p_true → 100% 时 loss → 0 (预测完美); p_true → 0 时 loss → ∞ (预测完全错)。训练就是把所有位置的 loss 推向 0。</div>`;
+      const sl = s.querySelector('.ce-l'), lv = s.querySelector('.ce-lv');
+      sl.addEventListener('input', () => {
+        S.logits[S.trueIdx] = +sl.value; lv.textContent = (+sl.value).toFixed(1);
+        const p2 = probs(), l2 = -Math.log(p2[S.trueIdx]);
+        s.querySelector('.ce-p').textContent = (p2[S.trueIdx] * 100).toFixed(1) + '%';
+        s.querySelector('.ce-loss').textContent = l2.toFixed(3);
+      });
+    } },
+    { title: '④ 整个序列: 每个位置一个 loss 求平均', render(s) {
+      s.innerHTML = `<p class="hf-say">一句话有 L 个位置, 每个位置都做一次"②③", 得到 L 个 loss:</p>
+        <pre class="tree"><code>位置:    中   国   的   首   都   是   北
+预测下个: 国   的   首   都   是   北   京
+每位loss: 0.8  1.2  0.5  2.1  0.3  0.9  0.4
+              ↓ 求平均
+总 loss = (0.8+1.2+...+0.4) / 7 = <b>0.89</b></code></pre>
+        <div class="hf-note">这就是 §3.4.5⑫ 说的"一篇文章 = N−1 个训练目标"。反向传播从这个平均 loss 出发。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '运行时看真实 forward 的 loss + top 预测:', label: '🎬 §17.5 训练模式 →', onClick: () => stpScrollRun('attn-trace') } });
+}
+
+/* ---- §6.7 Batch / Accumulation / Step / Epoch ---- */
+function cdBatchFlow() {
+  const root = document.getElementById('batchDemo');
+  if (!root) return;
+  const S = { bs: 8, accum: 4, dataset: 40000 };
+  const steps = [
+    { title: '一条数据 = 一个样本', render(s) {
+      s.innerHTML = `<p class="hf-say">最小单位: 一条样本 (例如一段 1024 token 的文本)。它会被 forward + 算 loss。</p>
+        <div class="stp-row"><span class="gqa-h" style="min-width:120px;background:rgba(${CD.blue},.2);border:1.5px solid rgb(${CD.blue})">样本 (1024 token)</span></div>
+        <div class="hf-note">但一条一条训太慢、梯度噪声大。要"打包"成批。</div>`;
+    } },
+    { title: '① micro-batch: 堆 batch_size 条', render(s) {
+      s.innerHTML = `<p class="hf-say">把 batch_size 条样本堆成一个 micro-batch, 一次性 forward (GPU 并行):</p>
+        <div class="stp-row">${Array.from({ length: 8 }, (_, i) => `<span class="gqa-h" style="background:rgba(${CD.blue},.2);border:1.5px solid rgb(${CD.blue})">${i + 1}</span>`).join('')}</div>
+        <div class="stp-scalar">batch_size = <b>8</b> 条/批</div>
+        <div class="hf-note">batch 越大梯度越稳, 但越吃显存。显存不够时怎么办? → 梯度累积。</div>`;
+    } },
+    { title: '② 梯度累积: 攒 accum 个 micro-batch', render(s) {
+      s.innerHTML = `<p class="hf-say">连续算 accum_steps 个 micro-batch, 梯度<b>累加但先不更新</b>:</p>
+        <div class="stp-row">${Array.from({ length: 4 }, (_, i) => `<div style="text-align:center"><div class="stp-row" style="gap:2px;margin:0">${Array.from({ length: 4 }, () => `<span class="gqa-h" style="min-width:16px;height:16px;background:rgba(${CD.blue},.2);border:1px solid rgb(${CD.blue})"></span>`).join('')}</div><span style="font-size:10px;color:var(--text-dim)">micro ${i + 1}<br>梯度+=</span></div>`).join('<span style="color:var(--hl);font-weight:700">+</span>')}</div>
+        <div class="stp-scalar">有效批量 = batch_size × accum = 8 × 4 = <b>32</b></div>
+        <div class="hf-note">用<b>4× 的时间</b>换"等效于 32 大批"的梯度, 而显存只占 8 条的量。这是小显存训大批量的关键技巧。</div>`;
+    } },
+    { title: '③ optimizer.step() 才真正更新权重', render(s) {
+      s.innerHTML = `<p class="hf-say">攒满 accum 个 micro-batch 后, 才执行一次 <code>optimizer.step()</code> —— 这才叫<b>一个 step</b>:</p>
+        <pre class="tree"><code>for micro in range(accum):     # 4 次
+    loss = model(micro_batch)
+    (loss / accum).backward()  # 梯度累加, 不更新
+optimizer.step()               # ← 第 4 次后才更新一次
+optimizer.zero_grad()          # 清空梯度, 进入下一个 step</code></pre>
+        <div class="hf-note"><b>1 step = accum 个 micro-batch = 1 次权重更新</b>。训练日志里的 step 数 ≠ 处理的 batch 数。</div>`;
+    } },
+    { title: '④ epoch + 交互算账', render(s) {
+      const eff = S.bs * S.accum;
+      const stepsPerEpoch = Math.ceil(S.dataset / eff);
+      s.innerHTML = `<p class="hf-say">把整个数据集过一遍 = 1 epoch。调参数看有效批量和"每 epoch 多少 step":</p>
+        <div class="hf-slider-row"><span>batch_size</span><input type="range" class="bf-bs" min="1" max="32" value="${S.bs}"><span class="hf-step-val bf-bsv">${S.bs}</span></div>
+        <div class="hf-slider-row"><span>accum_steps</span><input type="range" class="bf-ac" min="1" max="16" value="${S.accum}"><span class="hf-step-val bf-acv">${S.accum}</span></div>
+        <div class="bf-out">
+          <div class="stp-scalar">有效批量 = <b class="bf-eff">${eff}</b> · 数据集 ${(S.dataset / 1000).toFixed(0)}k 样本 → 每 epoch <b class="bf-spe">${stepsPerEpoch}</b> 个 step (权重更新次数)</div>
+        </div>
+        <div class="hf-note">想要大有效批量但显存小 → 调高 accum。想训得快 → 调高 batch_size (吃显存)。两者乘积才是真正影响收敛的"有效批量"。</div>`;
+      const bs = s.querySelector('.bf-bs'), ac = s.querySelector('.bf-ac');
+      function paint() {
+        S.bs = +bs.value; S.accum = +ac.value;
+        s.querySelector('.bf-bsv').textContent = S.bs; s.querySelector('.bf-acv').textContent = S.accum;
+        const e = S.bs * S.accum;
+        s.querySelector('.bf-eff').textContent = e;
+        s.querySelector('.bf-spe').textContent = Math.ceil(S.dataset / e);
+      }
+      bs.addEventListener('input', paint); ac.addEventListener('input', paint);
+    } },
+  ];
+  buildStepper(root, { state: S, steps });
+}
+
+/* ---- §7.1 SFT Loss Mask ---- */
+function cdLossMask() {
+  const root = document.getElementById('lossmaskDemo');
+  if (!root) return;
+  // 序列: system, user, assistant 三段
+  const SEQ = [
+    { t: '<|im_start|>system', seg: 'sys' }, { t: '你是助手', seg: 'sys' }, { t: '<|im_end|>', seg: 'sys' },
+    { t: '<|im_start|>user', seg: 'usr' }, { t: '中国', seg: 'usr' }, { t: '首都', seg: 'usr' }, { t: '是哪', seg: 'usr' }, { t: '<|im_end|>', seg: 'usr' },
+    { t: '<|im_start|>assistant', seg: 'asst' }, { t: '北京', seg: 'asst' }, { t: '。', seg: 'asst' }, { t: '<|im_end|>', seg: 'asst' },
+  ];
+  const S = { mode: 'sft' };
+  function maskOf(seg, mode) { return mode === 'pretrain' ? 1 : (seg === 'asst' ? 1 : 0); }
+  function renderSeq(mode) {
+    return `<div class="lm-seq">` + SEQ.map(tok => {
+      const m = maskOf(tok.seg, mode);
+      return `<span class="lm-tok ${m ? 'on' : 'off'}">${escapeHtml(tok.t)}<i>mask=${m}</i></span>`;
+    }).join('') + `</div>`;
+  }
+  const steps = [
+    { title: 'ChatML 序列: system + user + assistant', render(s) {
+      s.innerHTML = `<p class="hf-say">SFT 的一条数据是一段对话, 按 ChatML 拼成一个 token 序列, 含三段:</p>
+        <div class="stp-row"><span class="stp-tag" style="border-color:var(--text-dim)">system 系统设定</span><span class="stp-tag" style="border-color:var(--accent)">user 用户问题</span><span class="stp-tag" style="border-color:var(--good)">assistant 回答</span></div>
+        ${renderSeq('pretrain').replace(/mask=\d/g, '')}
+        <div class="hf-note">问题来了: 这一整串里, 哪些 token 应该让模型"学着生成"?</div>`;
+    } },
+    { title: '① pretrain: 所有 token 都算 loss', render(s) {
+      s.innerHTML = `<p class="hf-say">预训练时没有"角色"概念, <b>每个 token 都要预测下一个</b>, 全部参与 loss (绿=算 loss):</p>
+        ${renderSeq('pretrain')}
+        <div class="hf-note">模型学的是"接着往下写"。但 SFT 不一样 —— 我们不想让它学"复述用户的问题"。</div>`;
+    } },
+    { title: '② SFT: 只在 assistant 回答上算 loss', render(s) {
+      s.innerHTML = `<p class="hf-say">SFT 用 <b>loss mask</b>: system/user 段 mask=0 (灰, 不算 loss), 只有 assistant 回答 mask=1 (绿):</p>
+        ${renderSeq('sft')}
+        <div class="hf-note">这样梯度只来自"生成回答"那部分。模型学的是"<b>给定问题, 怎么回答</b>", 而不是"怎么复述问题"。</div>`;
+    } },
+    { title: '③ 交互: 切换 pretrain / SFT', render(s) {
+      s.innerHTML = `<p class="hf-say">切换看哪些 token 参与 loss:</p>
+        <div class="stp-row"><button class="hf-navbtn lm-mode ${S.mode === 'pretrain' ? 'on' : ''}" data-m="pretrain">Pretrain (全算)</button><button class="hf-navbtn lm-mode ${S.mode === 'sft' ? 'on' : ''}" data-m="sft">SFT (只算回答)</button></div>
+        <div class="lm-seqwrap">${renderSeq(S.mode)}</div>
+        <div class="stp-scalar">参与 loss 的 token: <b class="lm-count">${SEQ.filter(t => maskOf(t.seg, S.mode)).length}</b> / ${SEQ.length}</div>
+        <div class="hf-note">${S.mode === 'sft' ? 'SFT: 只有回答的 ' + SEQ.filter(t => maskOf(t.seg, 'sft')).length + ' 个 token 算 loss。' : 'Pretrain: 全部 ' + SEQ.length + ' 个 token 都算。'}代码里靠 <code>loss_mask</code> 张量 (0/1) 逐位置乘到 loss 上实现。</div>`;
+      s.querySelectorAll('.lm-mode').forEach(b => b.addEventListener('click', () => { S.mode = b.dataset.m; steps[3].render(s); }));
+    } },
+  ];
+  buildStepper(root, { state: S, steps });
+}
+
+/* ---- §8 LoRA W+BA 机制 ---- */
+function cdLoRA() {
+  const root = document.getElementById('loraDemo');
+  if (!root) return;
+  const S = { d: 4096, r: 8 };
+  function nums() {
+    const full = S.d * S.d, lora = 2 * S.d * S.r;
+    return { full, lora, ratio: (lora / full * 100) };
+  }
+  const steps = [
+    { title: '全量微调: 更新整个 W', render(s) {
+      s.innerHTML = `<p class="hf-say">一个 Linear 层的权重 W 是 d×d 的大矩阵。全量微调要更新<b>每一个</b>元素:</p>
+        <div class="lora-diag"><div class="lora-W full">W<br><i>${S.d}×${S.d}</i><br>全部可训</div></div>
+        <div class="stp-scalar">可训练参数 = ${S.d}×${S.d} = <b>${(S.d * S.d / 1e6).toFixed(1)}M</b> (单层!)</div>
+        <div class="hf-note">9B 模型几百个这种矩阵 → 几十 GB 优化器状态。家用卡根本放不下。</div>`;
+    } },
+    { title: '① LoRA: 冻结 W, 加低秩旁路 B·A', render(s) {
+      s.innerHTML = `<p class="hf-say">LoRA 的想法: <b>冻结原始 W</b> (不动), 在旁边加一个小小的低秩通路 ΔW = B·A:</p>
+        <div class="lora-diag">
+          <div class="lora-W frozen">W (冻结)<br><i>${S.d}×${S.d}</i><br>❄️ 不训</div>
+          <span style="color:var(--hl);font-weight:700;font-size:20px">+</span>
+          <div class="lora-ba"><div class="lora-B">B<br><i>${S.d}×${S.r}</i></div><span>·</span><div class="lora-A">A<br><i>${S.r}×${S.d}</i></div></div>
+        </div>
+        <div class="hf-note">r (秩) 远小于 d (例 r=8, d=4096)。只有 B 和 A 这两个<b>瘦长矩阵</b>是可训练的。</div>`;
+    } },
+    { title: '② 前向: h = Wx + B(Ax)', render(s) {
+      s.innerHTML = `<p class="hf-say">前向时两条路相加。低秩路<b>先把 x 降到 r 维 (Ax), 再升回 d 维 (B·)</b>:</p>
+        <pre class="tree"><code>x (${S.d}维)
+ ├─→ W·x ───────────────→ (${S.d}维) ┐
+ └─→ A·x → (${S.r}维) → B· → (${S.d}维) ┴─→ + → h</code></pre>
+        <div class="hf-note">中间被压到 r 维是"低秩"的含义: 假设微调需要的改变量 ΔW 本质上是低秩的, 用 B·A 就能近似。</div>`;
+    } },
+    { title: '③ 交互: 调秩 r 看参数省多少', render(s) {
+      const n = nums();
+      s.innerHTML = `<p class="hf-say">拖动秩 r, 看可训练参数从"全量"缩到多小 (单层 d=${S.d}):</p>
+        <div class="hf-slider-row"><span>秩 r</span><input type="range" class="lora-r" min="1" max="128" value="${S.r}"><span class="hf-step-val lora-rv">${S.r}</span></div>
+        <div class="stp-scalar">LoRA 参数 = 2×d×r = <b class="lora-p">${(n.lora / 1e6).toFixed(2)}M</b> · 占全量 (${(n.full / 1e6).toFixed(0)}M) 的 <b class="lora-ratio">${n.ratio.toFixed(2)}%</b></div>
+        <div class="hf-note">r=8 时通常只训 <b>~0.1%</b> 的参数, 就能逼近全量微调效果。这就是 QLoRA 能在单卡微调 9B 的原因。</div>`;
+      const sl = s.querySelector('.lora-r');
+      sl.addEventListener('input', () => {
+        S.r = +sl.value; s.querySelector('.lora-rv').textContent = S.r;
+        const n2 = nums();
+        s.querySelector('.lora-p').textContent = (n2.lora / 1e6).toFixed(2) + 'M';
+        s.querySelector('.lora-ratio').textContent = n2.ratio.toFixed(2) + '%';
+      });
+    } },
+    { title: '④ 合并: 推理零额外延迟', render(s) {
+      s.innerHTML = `<p class="hf-say">训练完, 可以把旁路合并回主干: <code>W' = W + B·A</code>:</p>
+        <div class="lora-diag"><div class="lora-W frozen">W<br><i>${S.d}×${S.d}</i></div><span style="color:var(--hl)">+</span><div class="lora-ba"><div class="lora-B">B·A</div></div><span style="color:var(--hl)">=</span><div class="lora-W full">W'<br><i>${S.d}×${S.d}</i></div></div>
+        <div class="hf-note">合并后推理时<b>没有任何额外计算</b> (和原模型一样快)。也可以不合并, 同一个底模挂多个 LoRA 切换不同任务。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '配合 §8 的 LoRA 参数计算器一起看:', label: '📊 LoRA 计算器 →', onClick: () => stpScrollRun('lora-deep-dive') } });
+}
+
+/* ---- §9 知识蒸馏 (软标签 + 温度 + KL) ---- */
+function cdDistill() {
+  const root = document.getElementById('distillDemo');
+  if (!root) return;
+  const CANDS = ['猫', '狗', '老虎', '桌子', '跑'];
+  const TEACH = [3.0, 2.2, 1.5, -1.0, 0.3];   // teacher logits
+  const STUD = [2.5, 1.0, 0.5, -0.5, 0.2];    // student logits
+  const S = { T: 3 };
+  function soft(logits, T) { return stpSoftmax(logits.map(z => z / T)); }
+  function bars(p, color, mark) {
+    return CANDS.map((c, i) => `<div class="stp-row"><span class="stp-rowlbl">${c}</span><div class="hf-pred-bar" style="max-width:240px"><div class="hf-pred-fill" style="width:${Math.max(p[i] * 100, 1.5)}%;${color ? 'background:' + color : ''}"></div></div><span class="hf-pred-pct">${(p[i] * 100).toFixed(0)}%</span></div>`).join('');
+  }
+  const steps = [
+    { title: '硬标签 vs 软标签', render(s) {
+      s.innerHTML = `<p class="hf-say">普通训练用<b>硬标签</b> (one-hot): 正确答案=1, 其余=0。但 teacher 模型的<b>完整概率分布</b>包含更多信息:</p>
+        <div class="stp-grid2">
+          <div><b style="font-size:12px">硬标签 (one-hot)</b>${bars([1, 0, 0, 0, 0], 'var(--text-dim)')}</div>
+          <div><b style="font-size:12px">teacher 软标签</b>${bars(soft(TEACH, 1), 'linear-gradient(90deg,var(--grad-1),var(--grad-2))')}</div>
+        </div>
+        <div class="hf-note">软标签告诉学生: "答案是猫, 但<b>狗也有点像, 老虎更像一点, 桌子完全不对</b>" —— 这种相对关系叫 <b>dark knowledge</b>, 硬标签里完全没有。</div>`;
+    } },
+    { title: '① 温度 T 软化 teacher 分布', render(s) {
+      const p = soft(TEACH, S.T);
+      s.innerHTML = `<p class="hf-say">用温度 T 软化: <code>softmax(z / T)</code>。T 越大分布越平, 越能暴露次优选项的相对可能性。拖动 T:</p>
+        <div class="hf-slider-row"><span>温度 T</span><input type="range" class="ds-t" min="1" max="10" step="0.5" value="${S.T}"><span class="hf-step-val ds-tv">${S.T}</span></div>
+        <div class="ds-teach">${bars(p, 'linear-gradient(90deg,var(--grad-1),var(--grad-2))')}</div>
+        <div class="hf-note">T=1: 接近硬标签 (尖); T 大: 分布变平, "狗/老虎"的概率被抬起来 —— 学生能学到"这些也沾边"。</div>`;
+      const sl = s.querySelector('.ds-t');
+      sl.addEventListener('input', () => { S.T = +sl.value; s.querySelector('.ds-tv').textContent = S.T; s.querySelector('.ds-teach').innerHTML = bars(soft(TEACH, S.T), 'linear-gradient(90deg,var(--grad-1),var(--grad-2))'); });
+    } },
+    { title: '② student 同温度出分布', render(s) {
+      s.innerHTML = `<p class="hf-say">学生 (小模型) 也用同样温度 T=${S.T} 出分布。目标: 让它<b>逼近 teacher 的软分布</b>:</p>
+        <div class="stp-grid2">
+          <div><b style="font-size:12px">teacher (T=${S.T})</b>${bars(soft(TEACH, S.T), 'linear-gradient(90deg,var(--grad-1),var(--grad-2))')}</div>
+          <div><b style="font-size:12px">student (T=${S.T}, 还没学好)</b>${bars(soft(STUD, S.T), 'linear-gradient(90deg,var(--grad-3),var(--accent))')}</div>
+        </div>
+        <div class="hf-note">两个分布还不一样 → 有差距 → 这个差距就是要最小化的 KL 散度。</div>`;
+    } },
+    { title: '③ KL 散度 + 总损失', render(s) {
+      const pt = soft(TEACH, S.T), ps = soft(STUD, S.T);
+      const kl = pt.reduce((a, v, i) => a + v * Math.log(v / ps[i]), 0);
+      s.innerHTML = `<p class="hf-say">用 KL 散度衡量"student 分布离 teacher 多远", 作为损失推着 student 靠近:</p>
+        <div class="stp-scalar">KL(teacher ‖ student) = <b>${kl.toFixed(4)}</b> (越小越像)</div>
+        <pre class="tree" style="margin:10px 0"><code>L = α · T² · KL(p_teacher ‖ p_student)   ← 软标签: 学 teacher "语感"
+  + (1−α) · CE(hard label)               ← 硬标签: 保证答对</code></pre>
+        <div class="hf-note">总损失 = <b>软标签 KL</b> + <b>硬标签 CE</b>。T² 平衡梯度尺度。minimind 蒸馏即用此式。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps });
+}
+
+/* ---- §10 DPO 直接偏好优化 ---- */
+function cdDPO() {
+  const root = document.getElementById('dpoDemo');
+  if (!root) return;
+  const S = { adv: 1.0 };   // chosen 相对 rejected 的净优势 (β-scaled)
+  const beta = 0.1;
+  const steps = [
+    { title: '数据: prompt + chosen + rejected', render(s) {
+      s.innerHTML = `<p class="hf-say">DPO 的一条数据 = 一个问题 + 两个回答, 人工标注哪个更好:</p>
+        <div class="stp-row"><span class="stp-rowlbl">prompt</span><span class="stp-tag">"推荐一本书"</span></div>
+        <div class="lm-seq"><span class="lm-tok on">✅ chosen: "《人类简史》, 因为…"</span></div>
+        <div class="lm-seq"><span class="lm-tok off">❌ rejected: "不知道。"</span></div>
+        <div class="hf-note">目标: 让模型<b>更可能生成 chosen, 更不可能生成 rejected</b> —— 但不能跑太偏 (要用 reference 模型拴住)。</div>`;
+    } },
+    { title: '① 4 个 logprob', render(s) {
+      s.innerHTML = `<p class="hf-say">算 4 个对数概率: 当前策略 π 和参考模型 π_ref, 各对 chosen / rejected 各一个:</p>
+        <table class="data-table"><thead><tr><th></th><th>chosen</th><th>rejected</th></tr></thead><tbody>
+        <tr><td>策略 π (训练中)</td><td>log π(c) = −1.2</td><td>log π(r) = −2.8</td></tr>
+        <tr><td>参考 π_ref (冻结)</td><td>log π_ref(c) = −1.5</td><td>log π_ref(r) = −2.0</td></tr></tbody></table>
+        <div class="hf-note">π_ref 是 SFT 后冻结的模型, 当"锚点"。DPO 看的是 π <b>相对</b> π_ref 的变化, 不是绝对概率。</div>`;
+    } },
+    { title: '② log-ratio: 相对 reference 偏好了多少', render(s) {
+      s.innerHTML = `<p class="hf-say">每个回答算 π 比 π_ref "多偏好"它多少:</p>
+        <div class="stp-scalar">chosen 的 ratio = logπ(c) − logπ_ref(c) = −1.2 −(−1.5) = <b>+0.3</b> (策略更喜欢它了 ✓)</div><br>
+        <div class="stp-scalar">rejected 的 ratio = logπ(r) − logπ_ref(r) = −2.8 −(−2.0) = <b>−0.8</b> (策略更不喜欢它了 ✓)</div>
+        <div class="hf-note">理想方向: chosen 的 ratio 为正 (推高), rejected 的 ratio 为负 (压低)。</div>`;
+    } },
+    { title: '③ margin + DPO loss (拖滑块)', render(s) {
+      const margin = beta * (S.adv);
+      const loss = -Math.log(1 / (1 + Math.exp(-margin)));
+      s.innerHTML = `<p class="hf-say">margin = β·(chosen_ratio − rejected_ratio)。loss = −logσ(margin)。拖动净优势看 loss:</p>
+        <div class="hf-slider-row"><span>chosen−rejected 优势</span><input type="range" class="dpo-a" min="-5" max="8" step="0.5" value="${S.adv}"><span class="hf-step-val dpo-av">${S.adv.toFixed(1)}</span></div>
+        <div class="stp-scalar">margin = β×优势 = <b class="dpo-m">${margin.toFixed(3)}</b> · loss = −logσ(margin) = <b class="dpo-loss">${loss.toFixed(3)}</b></div>
+        <div class="hf-note">优势为正且大 → margin 大 → σ→1 → <b>loss→0</b> (chosen 已明显优于 rejected, 满意)。优势为负 → loss 大 → 梯度强力纠正。</div>`;
+      const sl = s.querySelector('.dpo-a');
+      sl.addEventListener('input', () => {
+        S.adv = +sl.value; s.querySelector('.dpo-av').textContent = S.adv.toFixed(1);
+        const m = beta * S.adv, l = -Math.log(1 / (1 + Math.exp(-m)));
+        s.querySelector('.dpo-m').textContent = m.toFixed(3);
+        s.querySelector('.dpo-loss').textContent = l.toFixed(3);
+      });
+    } },
+    { title: '④ DPO vs RLHF: 省掉奖励模型', render(s) {
+      s.innerHTML = `<table class="data-table"><thead><tr><th></th><th>RLHF (PPO)</th><th>DPO</th></tr></thead><tbody>
+        <tr><td>需要奖励模型?</td><td>✅ 要单独训</td><td>❌ 不要</td></tr>
+        <tr><td>需要采样?</td><td>✅ 在线生成</td><td>❌ 离线偏好对</td></tr>
+        <tr><td>稳定性</td><td>难调</td><td><b>稳定</b></td></tr>
+        <tr><td>代码量</td><td>大</td><td><b>~60 行</b></td></tr></tbody></table>
+        <div class="hf-note">DPO 把"奖励建模 + 强化学习"两步合成<b>一个分类式损失</b>, 直接用偏好对训练。这是它流行的原因。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps });
+}
+
+/* ---- §12.3 GRPO 群组相对策略优化 ---- */
+function cdGRPO() {
+  const root = document.getElementById('grpoDemo');
+  if (!root) return;
+  const S = { rewards: [0.9, 0.2, 0.7, 0.1, 0.5, 0.8], seed: 1 };
+  function reroll() { S.seed++; S.rewards = Array.from({ length: 6 }, (_, i) => +(0.5 + stpHash(S.seed * 13 + i, S.seed * 7) * 0.5).toFixed(2)).map(v => Math.max(0, Math.min(1, v))); }
+  function stats(r) { const m = r.reduce((a, b) => a + b, 0) / r.length; const sd = Math.sqrt(r.reduce((a, v) => a + (v - m) ** 2, 0) / r.length) || 1e-6; return { m, sd }; }
+  const steps = [
+    { title: '① 对一个 prompt 采样 N 个回答', render(s) {
+      s.innerHTML = `<p class="hf-say">GRPO 对同一个问题, 让当前模型生成 <b>N 个不同回答</b> (这里 N=6):</p>
+        <div class="stp-row">${S.rewards.map((_, i) => `<span class="gqa-h" style="min-width:54px;background:rgba(${CD.blue},.18);border:1.5px solid rgb(${CD.blue})">回答${i + 1}</span>`).join('')}</div>
+        <div class="hf-note">同一个策略采样多次, 得到一组有好有坏的回答。下一步给每个打分。</div>`;
+    } },
+    { title: '② 每个回答打 reward', render(s) {
+      s.innerHTML = `<p class="hf-say">用奖励函数 (规则 / 奖励模型 / 答案是否正确) 给每个回答打分:</p>
+        ${S.rewards.map((r, i) => `<div class="stp-row"><span class="stp-rowlbl">回答${i + 1}</span><div class="hf-pred-bar" style="max-width:240px"><div class="hf-pred-fill" style="width:${r * 100}%"></div></div><span class="hf-pred-pct">${r.toFixed(2)}</span></div>`).join('')}
+        <div class="hf-note">绝对分数还不能直接用 —— PPO 会训一个 value 网络当基线, GRPO 用更省的办法 (下一步)。</div>`;
+    } },
+    { title: '③ 组内相对优势 = (r − mean) / std', render(s) {
+      const { m, sd } = stats(S.rewards);
+      s.innerHTML = `<p class="hf-say">直接用<b>这组回答自己的均值</b>当基线! advantage = (r − mean) / std:</p>
+        <div class="stp-scalar">组均值 = <b>${m.toFixed(3)}</b> · 标准差 = <b>${sd.toFixed(3)}</b></div>
+        <div class="grpo-adv">${S.rewards.map((r, i) => { const a = (r - m) / sd; return `<div class="stp-row"><span class="stp-rowlbl">回答${i + 1} (${a >= 0 ? '强化' : '抑制'})</span><div class="hf-pred-bar" style="max-width:220px"><div class="hf-pred-fill" style="width:${Math.min(Math.abs(a) * 40, 100)}%;background:${a >= 0 ? 'var(--good)' : 'var(--bad)'}"></div></div><span class="hf-pred-pct" style="color:${a >= 0 ? 'var(--good)' : 'var(--bad)'}">${a >= 0 ? '+' : ''}${a.toFixed(2)}</span></div>`; }).join('')}</div>
+        <button class="hf-navbtn grpo-roll" style="margin-top:10px">🎲 重采样一组 reward</button>
+        <div class="hf-note">高于平均的回答 → <b style="color:var(--good)">正优势 (强化)</b>; 低于平均 → <b style="color:var(--bad)">负优势 (抑制)</b>。重采样看优势随分数变化。</div>`;
+      s.querySelector('.grpo-roll').addEventListener('click', () => { reroll(); steps[2].render(s); });
+    } },
+    { title: '④ GRPO vs PPO: 省掉 value 网络', render(s) {
+      s.innerHTML = `<p class="hf-say">PPO 需要训一个和策略一样大的 <b>value 网络</b>来估计基线; GRPO 直接用<b>组均值</b>当基线:</p>
+        <table class="data-table"><thead><tr><th></th><th>PPO</th><th>GRPO</th></tr></thead><tbody>
+        <tr><td>基线来源</td><td>value 网络</td><td>组内均值</td></tr>
+        <tr><td>额外模型</td><td>✅ value (≈策略大小)</td><td>❌ 无</td></tr>
+        <tr><td>显存</td><td>大</td><td><b>省 ~一半</b></td></tr>
+        <tr><td>用于</td><td>通用 RLHF</td><td>DeepSeek-R1 推理训练</td></tr></tbody></table>
+        <div class="hf-note">GRPO 是 DeepSeek 把"推理能力"练出来的核心算法 —— 简单、省显存、对推理任务特别有效。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps });
+}
+
+/* ---- §13 MoE 路由 ---- */
+function cdMoE() {
+  const root = document.getElementById('moeDemo');
+  if (!root) return;
+  const EXPERTS = ['语法', '数学', '代码', '常识'];
+  const S = { seed: 2 };
+  function logits() { return EXPERTS.map((_, i) => +(stpHash(S.seed * 11 + i, S.seed * 5) * 2.5).toFixed(2)); }
+  function top2(lg) { const idx = lg.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).slice(0, 2).map(x => x[1]); return idx; }
+  const steps = [
+    { title: '① token → gate 给每个专家打分', render(s) {
+      const lg = logits();
+      s.innerHTML = `<p class="hf-say">MoE 把一个大 FFN 换成 N 个小专家 FFN。每个 token 先过一个 gate 网络, 给 ${EXPERTS.length} 个专家打分:</p>
+        ${lg.map((v, i) => `<div class="stp-row"><span class="stp-rowlbl">专家${i}: ${EXPERTS[i]}</span><span class="stp-scalar" style="padding:4px 10px">gate = <b>${v.toFixed(2)}</b></span></div>`).join('')}
+        <button class="hf-navbtn moe-roll" style="margin-top:8px">🎲 换个 token</button>
+        <div class="hf-note">gate 是个小 Linear, 学"这个 token 该交给谁处理"。换 token 看分数变化。</div>`;
+      s.querySelector('.moe-roll').addEventListener('click', () => { S.seed++; steps[0].render(s); });
+    } },
+    { title: '② top-2 选择 + softmax 权重', render(s) {
+      const lg = logits(), t2 = top2(lg);
+      const w = stpSoftmax(t2.map(i => lg[i]));
+      s.innerHTML = `<p class="hf-say">只选分数最高的 <b>2 个</b>专家 (top-2), 对它们的分数做 softmax 得到权重:</p>
+        ${EXPERTS.map((e, i) => { const sel = t2.includes(i); const wi = sel ? w[t2.indexOf(i)] : 0; return `<div class="stp-row"><span class="stp-rowlbl" style="color:${sel ? 'var(--good)' : 'var(--text-dim)'}">专家${i}: ${e}${sel ? ' ✅选中' : ''}</span><div class="hf-pred-bar" style="max-width:220px"><div class="hf-pred-fill" style="width:${wi * 100}%;${sel ? '' : 'background:var(--text-dim)'}"></div></div><span class="hf-pred-pct">${sel ? (wi * 100).toFixed(0) + '%' : '—'}</span></div>`; }).join('')}
+        <div class="hf-note">其余 ${EXPERTS.length - 2} 个专家这个 token <b>完全不激活</b> (省算力)。这就是 MoE 的"稀疏激活"。</div>`;
+    } },
+    { title: '③ 被选专家处理 + 加权合并', render(s) {
+      const lg = logits(), t2 = top2(lg), w = stpSoftmax(t2.map(i => lg[i]));
+      s.innerHTML = `<p class="hf-say">token 分别送进选中的 2 个专家, 各得一个输出, 再按权重加权求和:</p>
+        <pre class="tree"><code>输出 = ${w[0].toFixed(2)} × 专家${t2[0]}(${EXPERTS[t2[0]]}) 的输出
+     + ${w[1].toFixed(2)} × 专家${t2[1]}(${EXPERTS[t2[1]]}) 的输出</code></pre>
+        <div class="hf-note">最终输出是 2 个专家的加权混合。不同 token 走不同专家组合 → 总容量大, 但每个 token 算力只用 2/${EXPERTS.length}。</div>`;
+    } },
+    { title: '④ aux loss: 负载均衡', render(s) {
+      s.innerHTML = `<p class="hf-say">问题: 如果 gate 总把 token 都送给少数几个专家, 其他专家"饿死"、训练不充分。</p>
+        <div class="stp-grid2">
+          <div><b style="font-size:12px;color:var(--bad)">❌ 不均衡</b>${[60, 30, 8, 2].map((v, i) => `<div class="stp-row"><span class="stp-rowlbl">专家${i}</span><div class="hf-pred-bar" style="max-width:140px"><div class="hf-pred-fill" style="width:${v}%;background:var(--bad)"></div></div><span class="hf-pred-pct">${v}%</span></div>`).join('')}</div>
+          <div><b style="font-size:12px;color:var(--good)">✅ 均衡 (加 aux loss)</b>${[28, 26, 24, 22].map((v, i) => `<div class="stp-row"><span class="stp-rowlbl">专家${i}</span><div class="hf-pred-bar" style="max-width:140px"><div class="hf-pred-fill" style="width:${v * 3}%;background:var(--good)"></div></div><span class="hf-pred-pct">${v}%</span></div>`).join('')}</div>
+        </div>
+        <div class="hf-note">用 <code>aux_loss_alpha=0.01</code> 的负载均衡损失, 推动 gate 把 token 较均匀地分给所有专家。minimind MoE 即如此。</div>`;
+    } },
+    { title: '⑤ 为什么 MoE: 参数多但算力省', render(s) {
+      s.innerHTML = `<table class="data-table"><thead><tr><th></th><th>稠密 FFN</th><th>MoE (top-2/4)</th></tr></thead><tbody>
+        <tr><td>总参数</td><td>1×</td><td><b>~4×</b> (4 个专家)</td></tr>
+        <tr><td>每 token 激活</td><td>全部</td><td><b>只 2 个专家</b></td></tr>
+        <tr><td>单 token 算力</td><td>1×</td><td>~0.5× (2/4)</td></tr>
+        <tr><td>代表</td><td>多数模型</td><td>DeepSeek-V3 / Mixtral</td></tr></tbody></table>
+        <div class="hf-note">MoE 的精髓: <b>用稀疏激活把"总容量"和"单次算力"解耦</b> —— 模型可以很大, 但每个 token 只用一小部分。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '上面 §13.2 还有一个连续路由演示:', label: '📊 §13.2 路由分工 →', onClick: () => stpScrollRun('moe-deep-dive') } });
+}
+
+/* ---- KV-Cache 增量解码 (§17.2 区) ---- */
+function cdKVCache() {
+  const root = document.getElementById('kvcacheDemo');
+  if (!root) return;
+  const TOKS = ['中', '国', '的', '首', '都'];
+  const S = { pos: 2 };
+  function cacheRow(upto, mode) {
+    let h = `<div class="stp-row" style="gap:4px;flex-wrap:wrap">`;
+    for (let i = 0; i < TOKS.length; i++) {
+      let cls = 'off', tip = '';
+      if (i < upto) { cls = mode === 'naive' ? 'recompute' : 'cached'; tip = mode === 'naive' ? '重算' : '缓存'; }
+      else if (i === upto) { cls = 'new'; tip = '新算'; }
+      else { cls = 'future'; }
+      h += `<span class="kv-cell ${cls}">${TOKS[i] || '·'}<i>${i <= upto ? tip : ''}</i></span>`;
+    }
+    return h + `</div>`;
+  }
+  const steps = [
+    { title: '自回归生成: 一次吐一个 token', render(s) {
+      s.innerHTML = `<p class="hf-say">推理时模型一个一个生成 token。生成第 t 个时, 需要它对<b>前面所有 token</b>做注意力 —— 要用到历史的 K 和 V。</p>
+        ${cacheRow(2, 'cached')}
+        <div class="hf-note">问题: 每生成一个新 token, 难道要把前面所有 token 的 K/V <b>重新算一遍</b>吗? 那太浪费了。</div>`;
+    } },
+    { title: '① 朴素做法: 每步重算所有 K/V', render(s) {
+      s.innerHTML = `<p class="hf-say">不缓存的话, 每生成一步都要重算<b>所有</b>位置的 K/V (红=重算):</p>
+        <div class="stp-rowlbl">生成第 3 个 token 时:</div>${cacheRow(2, 'naive')}
+        <div class="stp-scalar">第 t 步重算 t 个位置 → 总计算 ∝ <b>1+2+...+n = O(n²)</b></div>
+        <div class="hf-note">序列越长, 浪费越严重 —— 前面 token 的 K/V 其实<b>每步都一样</b>, 重算纯属浪费。</div>`;
+    } },
+    { title: '② KV-Cache: 缓存历史, 只算新的', render(s) {
+      s.innerHTML = `<p class="hf-say">把已算过的 K/V <b>存起来</b> (绿=缓存复用)。新 token 只算<b>自己</b>的 Q/K/V (橙):</p>
+        <div class="stp-rowlbl">生成第 3 个 token 时:</div>${cacheRow(2, 'cache')}
+        <div class="hf-note">历史 K/V 直接从缓存读, 不重算。新 token 的 K/V 算完<b>追加</b>进缓存, 供下一步用。</div>`;
+    } },
+    { title: '③ 交互: 单步推进生成', render(s) {
+      s.innerHTML = `<p class="hf-say">拖动看每一步: 绿=缓存(复用), 橙=本步新算, 灰=还没生成:</p>
+        <div class="hf-slider-row"><span>生成到第</span><input type="range" class="kv-pos" min="0" max="${TOKS.length - 1}" value="${S.pos}"><span class="hf-step-val kv-posv">${S.pos + 1}</span><span>个</span></div>
+        <div class="kv-wrap">${cacheRow(S.pos, 'cache')}</div>
+        <div class="stp-scalar kv-stat">本步只算 <b>1</b> 个新 token 的 K/V, 复用 <b>${S.pos}</b> 个缓存</div>
+        <div class="hf-note">每步新增计算从 O(n) 降到 <b>O(1)</b> (只算 1 个新位置)。这就是为什么长文本生成靠 KV-Cache 才跑得动。</div>`;
+      const sl = s.querySelector('.kv-pos');
+      sl.addEventListener('input', () => { S.pos = +sl.value; s.querySelector('.kv-posv').textContent = S.pos + 1; s.querySelector('.kv-wrap').innerHTML = cacheRow(S.pos, 'cache'); s.querySelector('.kv-stat').innerHTML = `本步只算 <b>1</b> 个新 token 的 K/V, 复用 <b>${S.pos}</b> 个缓存`; });
+    } },
+    { title: '④ 代价: 显存换算力', render(s) {
+      s.innerHTML = `<p class="hf-say">KV-Cache 用<b>显存</b>存历史 K/V, 换来<b>不重算</b>的速度。这也是为什么:</p>
+        <ul class="bullets">
+          <li>长上下文推理时, KV-Cache 是<b>主要显存开销</b> (∝ 序列长度 × 层数 × KV头数)</li>
+          <li><b>GQA</b> (§3.5) 减少 KV 头数, 直接让 KV-Cache 缩小 4× —— 这就是 GQA 的核心动机</li>
+          <li>这就是为什么 minimind 用 2 个 KV 头而不是 8 个</li>
+        </ul>
+        <div class="hf-note">KV-Cache + GQA 是一对搭档: 一个用显存换速度, 一个压缩这份显存。</div>`;
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '回看 GQA 怎么压缩 KV-Cache 显存:', label: '🔗 §3.5 GQA 演示 →', onClick: () => stpScrollRun('gqaDemo') } });
+}
+
+/* ---- 反向传播 / 链式法则 (§6.4 区) ---- */
+function cdBackprop() {
+  const root = document.getElementById('backpropDemo');
+  if (!root) return;
+  const S = { gain: 0.8 };
+  const LAYERS = ['Embedding', 'Block 1', 'Block 2', 'Block 3', 'LM Head'];
+  function fwdRow(active) {
+    return `<div class="bp-flow">` + LAYERS.map((l, i) => `<span class="bp-node ${i <= active ? 'on' : ''}">${l}</span>${i < LAYERS.length - 1 ? '<span class="bp-arrow">→</span>' : ''}`).join('') + `<span class="bp-arrow">→</span><span class="bp-node loss">loss</span></div>`;
+  }
+  function bwdRow(active) {
+    return `<div class="bp-flow">` + LAYERS.map((l, i) => `<span class="bp-node ${i >= active ? 'gon' : ''}">${l}</span>${i < LAYERS.length - 1 ? '<span class="bp-arrow back">←</span>' : ''}`).join('') + `<span class="bp-arrow back">←</span><span class="bp-node loss">loss</span></div>`;
+  }
+  const steps = [
+    { title: '① 前向: x 一层层算到 loss', render(s) {
+      s.innerHTML = `<p class="hf-say">前向传播: 输入从左到右穿过每一层, 最后算出 loss。每层都记下自己的中间结果 (留着反向用):</p>
+        ${fwdRow(4)}
+        <div class="hf-note">前向走完, 我们有了一个标量 loss。现在要知道:<b>每个参数该往哪个方向调, 才能让 loss 变小?</b></div>`;
+    } },
+    { title: '② 反向起点: ∂loss/∂loss = 1', render(s) {
+      s.innerHTML = `<p class="hf-say">反向传播从 loss 出发, 方向<b>相反</b> (从右往左)。起点很简单: loss 对自己的导数 = 1。</p>
+        ${bwdRow(4)}
+        <div class="hf-note">梯度 = "loss 对这个量的敏感度"。从最右边的 loss 开始, 一步步往回传给每一层。</div>`;
+    } },
+    { title: '③ 链式法则: 梯度逐层相乘', render(s) {
+      s.innerHTML = `<p class="hf-say">链式法则: 某层的梯度 = 后一层传来的梯度 × 本层的局部导数:</p>
+        <pre class="tree"><code>∂loss/∂Block2 = ∂loss/∂Block3  ×  ∂Block3/∂Block2
+                  (后层传来)        (本层局部导数)</code></pre>
+        ${bwdRow(2)}
+        <div class="hf-note">梯度像接力一样从右往左传, 每经过一层就<b>乘上</b>那层的局部导数。这就是"反向传播"四个字的含义。</div>`;
+    } },
+    { title: '④ 每层用梯度更新自己的参数', render(s) {
+      s.innerHTML = `<p class="hf-say">梯度传到每一层后, 该层用它更新自己的权重: <code>W ← W − lr × ∂loss/∂W</code></p>
+        ${bwdRow(0)}
+        <div class="hf-note">所有层<b>同时</b>拿到各自的梯度并更新。这就是 §3.4.5⑫ 第 9 步"梯度按头切分"在整个网络层面的样子。</div>`;
+    } },
+    { title: '⑤ 梯度消失 / 爆炸 (拖滑块)', render(s) {
+      function paint(s) {
+        const g = S.gain;
+        const mags = LAYERS.map((_, i) => Math.pow(g, LAYERS.length - i));
+        s.querySelector('.bp-mags').innerHTML = LAYERS.map((l, i) => `<div class="stp-row"><span class="stp-rowlbl">${l}</span><div class="hf-pred-bar" style="max-width:200px"><div class="hf-pred-fill" style="width:${Math.min(mags[i] * 100, 100)}%;background:${mags[i] < 0.05 ? 'var(--bad)' : mags[i] > 2 ? 'var(--hl)' : 'var(--good)'}"></div></div><span class="hf-pred-pct">${mags[i] < 0.001 ? mags[i].toExponential(1) : mags[i].toFixed(3)}</span></div>`).join('');
+        const tip = g < 0.6 ? '⚠️ 梯度<b>消失</b>: 连乘后早期层梯度→0, 学不动' : g > 1.3 ? '⚠️ 梯度<b>爆炸</b>: 连乘后梯度→∞, 训练发散' : '✅ 梯度健康: 各层都能有效更新';
+        s.querySelector('.bp-tip').innerHTML = tip;
+      }
+      s.innerHTML = `<p class="hf-say">梯度逐层<b>连乘</b>。如果每层局部导数(增益) &lt; 1, 乘很多层后会→0 (消失); &gt; 1 会→∞ (爆炸)。拖动每层增益:</p>
+        <div class="hf-slider-row"><span>每层增益</span><input type="range" class="bp-g" min="0.3" max="1.6" step="0.05" value="${S.gain}"><span class="hf-step-val bp-gv">${S.gain.toFixed(2)}</span></div>
+        <div class="stp-rowlbl">传到各层的梯度幅度 (从 loss 往回):</div>
+        <div class="bp-mags"></div>
+        <div class="stp-scalar bp-tip"></div>
+        <div class="hf-note"><b>残差连接 + RMSNorm</b> 就是为了解决这个: 残差给梯度一条"高速公路"直达早期层, norm 把每层尺度拉回 ~1, 让增益接近 1。</div>`;
+      const sl = s.querySelector('.bp-g');
+      sl.addEventListener('input', () => { S.gain = +sl.value; s.querySelector('.bp-gv').textContent = S.gain.toFixed(2); paint(s); });
+      paint(s);
+    } },
+  ];
+  buildStepper(root, { state: S, steps, handoff: { note: '回看 §3.4.5⑫ 梯度按头切分:', label: '🔗 §3.4.5 8头梯度 →', onClick: () => stpScrollRun('head-flow-demo') } });
 }
 
 /* ---------- Tokenizer Playground — 显示真实 BPE 行为 ---------- */
