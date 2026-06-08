@@ -557,8 +557,8 @@ def tokenize():
             APP_STATE["tokenizer"] = AutoTokenizer.from_pretrained(str(ROOT / "model"))
         tokenizer = APP_STATE["tokenizer"]
         ids = tokenizer.encode(text, add_special_tokens=False)
-        tokens = [tokenizer.decode([i], skip_special_tokens=False) for i in ids]
-        return jsonify({"ok": True, "tokens": tokens, "ids": ids, "count": len(ids)})
+        tokens, partial = _tokens_for_display(tokenizer, ids)
+        return jsonify({"ok": True, "tokens": tokens, "ids": ids, "partial": partial, "count": len(ids)})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
@@ -590,6 +590,33 @@ def _safe_convert(tok, i):
         return out if out is not None else ""
     except Exception:
         return ""
+
+
+def _tokens_for_display(tokenizer, ids):
+    """逐 token 的可视文本, 不产生 byte-level 乱码。
+
+    Byte-Level BPE 会把一个多字节字符 (中文 3 字节) 拆到多个 token 上,
+    单独 decode 任一片段都是非法 UTF-8 -> '�' (乱码)。
+    正确做法: 累积 decode, 每个 token 的可见文本 = decode(ids[:i+1]) - decode(ids[:i])。
+    凑齐完整字符的那个 token 显示整字; 之前的纯字节片段标 partial=True,
+    显示其原始 (printable) 字节形式, 绝不出现乱码。
+    """
+    toks, partial = [], []
+    prev = ""
+    for i in range(len(ids)):
+        cur = _safe_decode(tokenizer, ids[:i + 1])
+        seg = cur[len(prev):]
+        if seg and "�" not in seg:
+            toks.append(seg)
+            partial.append(False)
+            prev = cur               # 推进基线
+        else:
+            # 这个 token 只贡献了"半个字"的字节: 显示原始字节 token, 不推进基线,
+            # 等后续 token 把字凑齐时由那个 token 显示完整字符。
+            raw = _safe_convert(tokenizer, ids[i]) or "·"
+            toks.append(raw)
+            partial.append(True)
+    return toks, partial
 
 
 @app.route("/api/vocab")

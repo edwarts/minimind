@@ -3674,7 +3674,7 @@ async function e2eInferStep() {
         if (r.ok) {
           const j = await r.json();
           if (j.ok && Array.isArray(j.tokens)) {
-            fullTokens = j.tokens.map((tok, i) => ({ tok, id: j.ids[i], real: true }));
+            fullTokens = j.tokens.map((tok, i) => ({ tok, id: j.ids[i], real: true, partial: j.partial ? j.partial[i] : false }));
             isReal = true;
           }
         }
@@ -3696,11 +3696,13 @@ async function e2eInferStep() {
     const sourceNote = isReal
       ? '<span class="e2e-real-badge">🟢 真实 minimind tokenizer</span>'
       : '<span class="e2e-sim-badge">🟡 前端模拟</span>';
+    const anyPartial = fullTokens.some(t => t.partial);
     body.innerHTML =
       '<p>整个 prompt 切成 <strong>' + fullTokens.length + '</strong> 个 token &nbsp; ' + sourceNote + '</p>' +
       '<div class="e2e-tokens">' + fullTokens.map(t =>
-        '<div class="e2e-token-card ' + ((t.id === 1 || t.id === 2 || t.special) ? 'special' : '') + ' ' + (t.real ? 'real' : '') + '"><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span></div>'
-      ).join('') + '</div>';
+        '<div class="e2e-token-card ' + ((t.id === 1 || t.id === 2 || t.special) ? 'special' : '') + ' ' + (t.real ? 'real' : '') + (t.partial ? ' partial' : '') + '"' + (t.partial ? ' title="字节级 BPE 把一个字拆成多个字节 token, 这是其中一个片段; 它和相邻片段合起来才是完整的字"' : '') + '><span class="e2e-tok-text">' + escapeHtml(t.tok) + '</span><span class="e2e-tok-id">id=' + t.id + '</span></div>'
+      ).join('') + '</div>' +
+      (anyPartial ? '<p style="font-size:12px;color:var(--text-dim)">💡 虚线框 = <strong>字节片段</strong>: 像"栈/苇/阶"这类较少见的字, byte-level BPE 会把它的 3 个 UTF-8 字节拆到多个 token。单独看是"半个字"(以前这里会显示 <code>�</code> 乱码), 现在改为<strong>由凑齐成字的那个 token 显示整字</strong>, 片段 token 显示其原始字节形式。</p>' : '');
   }
   else if (s === 3) {
     body.innerHTML =
@@ -3968,7 +3970,8 @@ async function labTokenize() {
       <div class="lab-tok-tokens">
         ${j.tokens.map((t, i) => {
           const c = colors[i % colors.length];
-          return `<span class="lab-tok-pill" style="border-color:${c};color:${c}" title="id=${j.ids[i]}">${escapeHtml(t)} <small>${j.ids[i]}</small></span>`;
+          const isP = j.partial && j.partial[i];
+          return `<span class="lab-tok-pill${isP ? ' partial' : ''}" style="border-color:${isP ? 'var(--text-dim)' : c};color:${isP ? 'var(--text-dim)' : c}" title="${isP ? '字节片段(半个字), id=' : 'id='}${j.ids[i]}">${escapeHtml(t)} <small>${j.ids[i]}</small></span>`;
         }).join('')}
       </div>`;
   } catch (e) {

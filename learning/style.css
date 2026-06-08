@@ -3290,6 +3290,11 @@ kbd {
 .bp-arrow { color: var(--text-dim); font-weight: 700; }
 .bp-arrow.back { color: var(--hl); }
 
+/* byte-level BPE 字节片段标记 (避免乱码, 改为虚框提示) */
+.e2e-token-card.partial { border-style: dashed !important; opacity: .72; }
+.e2e-token-card.partial .e2e-tok-text { color: var(--text-dim); font-style: italic; }
+.lab-tok-pill.partial { border-style: dashed !important; opacity: .78; }
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg); }
