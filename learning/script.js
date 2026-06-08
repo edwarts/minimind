@@ -8,6 +8,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initHighlight();
   initThemeToggle();
   initScrollSpy();
+  initTabs();          // 顶部 理论教程 / E2E 实战 视图切换
   initArchDiagram();
   initRoPE();
   initBPE();
@@ -877,9 +878,45 @@ function buildStepper(root, config) {
 function stpHash(a, b) { const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return (x - Math.floor(x)) * 2 - 1; }
 function stpSoftmax(arr) { const m = Math.max(...arr); const e = arr.map(v => Math.exp(v - m)); const s = e.reduce((a, b) => a + b, 0); return e.map(v => v / s); }
 function stpScrollRun(targetId, setup) {
-  const t = document.getElementById(targetId);
-  if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  if (setup) setTimeout(setup, 700);
+  gotoAnchor(targetId);
+  if (setup) setTimeout(setup, 750);
+}
+
+/* 顶部视图切换: 理论教程 / E2E 实战 */
+function initTabs() {
+  const tabs = document.getElementById('viewTabs');
+  if (!tabs) return;
+  const hint = document.getElementById('viewTabHint');
+  const HINTS = { theory: '讲解 + 16 个离线理论动画', e2e: '连真实 minimind 后端的 demo (需启动 server.py)' };
+  function setView(v, scrollTop) {
+    document.body.classList.remove('view-theory', 'view-e2e');
+    document.body.classList.add('view-' + v);
+    tabs.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+    if (hint) hint.textContent = HINTS[v] || '';
+    window.__view = v;
+    if (scrollTop) window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+  window.__setView = setView;
+  tabs.querySelectorAll('.view-tab').forEach(b => b.addEventListener('click', () => setView(b.dataset.view, true)));
+  // TOC 链接: 点了先切到对应 tab 再滚动
+  document.querySelectorAll('.toc a[href^="#"]').forEach(a => {
+    a.addEventListener('click', e => { e.preventDefault(); gotoAnchor(a.getAttribute('href').slice(1)); });
+  });
+  setView('theory', false);
+  // 若 URL 带 e2e 区的锚点, 进来就切到 E2E
+  if (location.hash) {
+    const el = document.querySelector(location.hash);
+    if (el && el.closest('section[data-track="e2e"]')) setView('e2e', false);
+  }
+}
+
+/* 跳到任意锚点: 自动切到它所在的 tab 再平滑滚动 (跨 tab 也能跳) */
+function gotoAnchor(id) {
+  const el = typeof id === 'string' ? document.getElementById(id.replace(/^#/, '')) : id;
+  if (!el) return;
+  const isE2E = !!(el.closest && el.closest('section[data-track="e2e"]'));
+  if (window.__setView) window.__setView(isE2E ? 'e2e' : 'theory', false);
+  requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
 const CD = { blue: '99,102,241', pink: '236,72,153', teal: '20,184,166', amber: '245,158,11', green: '16,185,129', red: '239,68,68', purple: '139,92,246', cyan: '14,165,233' };
 // 一排带数字的向量格子
@@ -1303,11 +1340,10 @@ function initHeadFlow() {
 
   // 交给运行时 §17.5
   document.getElementById('hfRunReal').addEventListener('click', () => {
-    const target = document.getElementById('attn-trace');
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    gotoAnchor('attn-trace');   // 自动切到 E2E tab 再滚动
     const ti = document.getElementById('traceInput'); if (ti) ti.value = HF.text;
     const tm = document.getElementById('traceMode'); if (tm) tm.value = 'inference';
-    setTimeout(() => { const rb = document.getElementById('traceRun'); if (rb) rb.click(); }, 700);
+    setTimeout(() => { const rb = document.getElementById('traceRun'); if (rb) rb.click(); }, 750);
   });
 
   // 初始化

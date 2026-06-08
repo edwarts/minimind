@@ -97,7 +97,7 @@
         </ul>
       </li>
       <li><a href="#playground">🎮 14. 互动实验室</a></li>
-      <li><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
+      <li data-track="e2e"><a href="#lab">🧪 14.5 实时实验台 <span class="lab-status-dot" id="labStatusDot" title="后端状态"></span></a></li>
       <li><a href="#finance">💹 14.7 金融数据微调（实战外延）</a>
         <ul>
           <li><a href="#finance-qwen">🏦 14.7.6 Qwen3.5-9B 金融微调 (Colab G4)</a></li>
@@ -108,17 +108,20 @@
       <li><a href="#resource-planning">💰 14.9 Colab + PRO 6000 资源规划</a></li>
       <li><a href="#commands">📜 15. 命令速查</a></li>
       <li><a href="#params">⚙️ 15.5 训练参数全表</a></li>
-      <li><a href="#e2e">🎬 17. 端到端 E2E 演示</a>
+      <li data-track="e2e"><a href="#e2e">🎬 17. 端到端 E2E 演示</a>
         <ul>
           <li><a href="#e2e-train">17.1 训练演示</a></li>
           <li><a href="#e2e-infer">17.2 推理演示</a></li>
           <li><a href="#e2e-real-train">🔥 17.1.5 真实学习演示</a></li>
           <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
           <li><a href="#vocab-extend">🔧 17.3.4 词表扩展</a></li>
-          <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a></li>
+          <li><a href="#attn-trace">🎬 17.5 注意力实时追踪</a></li>
+        </ul>
+      </li>
+      <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a>
+        <ul>
           <li><a href="#single-gpu-9b">🧮 17.4.12 单卡训 9B 要多久</a></li>
           <li><a href="#minimind-9b-from-scratch">🛠️ 17.4.13 用 minimind 代码训 9B</a></li>
-          <li><a href="#attn-trace">🎬 17.5 注意力实时追踪</a></li>
         </ul>
       </li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
@@ -127,6 +130,19 @@
 
   <!-- 内容区域 -->
   <main class="content">
+
+    <!-- 顶部视图切换: 理论教程 / E2E 实战 -->
+    <div class="view-tabs" id="viewTabs">
+      <button class="view-tab active" data-view="theory">📖 理论教程</button>
+      <button class="view-tab" data-view="e2e">🎬 E2E 实战 <span class="view-tab-sub">真实后端</span></button>
+      <span class="view-tab-hint" id="viewTabHint"></span>
+    </div>
+    <div class="view-banner e2e-only">
+      🎬 <strong>E2E 实战</strong>：下面都是连<strong>真实 minimind 后端</strong>的 demo。需先启动 <code>server.py</code> 并在 §14.5.3 加载权重。
+      徽章含义：<span class="e2e-badge real">真实</span> 全程真实模型 ·
+      <span class="e2e-badge partial">部分</span> 部分真实（如仅 tokenizer）·
+      <span class="e2e-badge sim">模拟</span> 脚本化演示（不连后端）。
+    </div>
 
     <!-- ============== Section 1: 概览 ============== -->
     <section id="overview" class="section hero">
@@ -5054,8 +5070,8 @@ KV cache (长上下文): 看 max_position_embeddings
     </section>
 
     <!-- ============== Section 14.5: 实时实验台（连接 Flask 后端） ============== -->
-    <section id="lab" class="section">
-      <h2><span class="num">14.5</span> 🧪 实时实验台 <span class="lab-pill" id="labPill">检测中...</span></h2>
+    <section id="lab" class="section" data-track="e2e">
+      <h2><span class="num">14.5</span> 🧪 实时实验台 <span class="e2e-badge real">真实</span> <span class="lab-pill" id="labPill">检测中...</span></h2>
       <p>26M 模型够小，<strong>完全可以在本地直接跑起来</strong>。本章节通过一个 Flask 后端把页面连到你的 venv 环境，实现真实的对话推理和训练。</p>
 
       <div class="callout note">
@@ -5103,7 +5119,7 @@ cd C:\code-base\minimind\learning
         <div class="lab-load-status" id="labLoadStatus"></div>
       </div>
 
-      <h3>14.5.4 实时对话</h3>
+      <h3>14.5.4 实时对话 <span class="e2e-badge real">真实推理</span></h3>
       <div class="lab-chat-card">
         <div class="lab-chat-controls">
           <label>温度 <input type="range" id="labTemp" min="0.1" max="1.5" step="0.05" value="0.85"><span id="labTempVal">0.85</span></label>
@@ -5132,7 +5148,7 @@ cd C:\code-base\minimind\learning
         <div class="lab-chat-meta" id="labChatMeta"></div>
       </div>
 
-      <h3>14.5.5 一键启动训练</h3>
+      <h3>14.5.5 一键启动训练 <span class="e2e-badge real">真实训练</span></h3>
       <div class="lab-train-card">
         <div class="lab-form">
           <label>训练阶段
@@ -7193,7 +7209,7 @@ python train_pretrain.py --from_resume 1</code></pre>
     </section>
 
     <!-- ============== Section 17: 端到端 E2E 演示 ============== -->
-    <section id="e2e" class="section">
+    <section id="e2e" class="section" data-track="e2e">
       <h2><span class="num">17</span> 🎬 端到端 E2E 交互演示</h2>
       <p>这是整本教程的"实验剧场"。你输入一段文本或问题，下面的面板会<strong>一步步播放</strong>模型实际经历的每个计算环节 ——
         从字符切分、查表得 embedding、8 层 Transformer 的逐层演化、LM Head 投影、loss 计算、梯度更新（训练侧），
@@ -7231,7 +7247,7 @@ python train_pretrain.py --from_resume 1</code></pre>
       </div>
 
       <!-- ============= 🎓 训练演示 ============= -->
-      <h3 id="e2e-train">17.1 🎓 训练演示 —— 一段文本是如何被"学会"的</h3>
+      <h3 id="e2e-train">17.1 🎓 训练演示 <span class="e2e-badge sim">脚本演示</span> —— 一段文本是如何被"学会"的</h3>
       <div class="e2e-card">
         <div class="e2e-input-row">
           <label style="flex:1">
@@ -7287,7 +7303,7 @@ python train_pretrain.py --from_resume 1</code></pre>
       </div>
 
       <!-- ============= 🔥 17.1.5 真实学习演示 (调用 /api/quick_train) ============= -->
-      <h3 id="e2e-real-train">17.1.5 🔥 真实学习演示 — 看模型在你眼前"学会"一句话</h3>
+      <h3 id="e2e-real-train">17.1.5 🔥 真实学习演示 <span class="e2e-badge real">真实训练</span> — 看模型在你眼前"学会"一句话</h3>
 
       <p>上面 §17.1 是模拟流程。<strong>这个面板真的训练模型几十步</strong>: 调 <code>/api/quick_train</code>,
         让 minimind 在你眼前用 AdamW 过拟合一句话, 实时看 loss 下降 + 目标 token 概率从 ~0% 涨到接近 100%。
@@ -7366,7 +7382,7 @@ python train_pretrain.py --from_resume 1</code></pre>
       </div>
 
       <!-- ============= 🔮 推理演示 ============= -->
-      <h3 id="e2e-infer">17.2 🔮 推理演示 —— 一个回答是如何被"生成"的</h3>
+      <h3 id="e2e-infer">17.2 🔮 推理演示 <span class="e2e-badge partial">部分真实</span> —— 一个回答是如何被"生成"的</h3>
       <div class="e2e-card">
         <div class="e2e-input-row">
           <label style="flex:1">
@@ -7438,7 +7454,7 @@ python train_pretrain.py --from_resume 1</code></pre>
       <p>🎮 <strong>单步演示</strong>: 自回归生成时, KV-Cache 怎么让每个新 token 只算自己的 K/V, 复用历史缓存 (避免 O(n²) 重算):</p>
       <div class="headflow" id="kvcacheDemo"></div>
 
-      <h3 id="e2e-vocab">17.3 🔍 词表浏览器 —— 看真实的 6400 个 token 和它们的 embedding 向量</h3>
+      <h3 id="e2e-vocab">17.3 🔍 词表浏览器 <span class="e2e-badge real">真实</span> —— 看真实的 6400 个 token 和它们的 embedding 向量</h3>
       <p>这是 minimind 整本词典的"目录页"：你可以浏览、搜索、点击任意 token 看它的 512 维 embedding 向量，
         甚至找到与它在向量空间最相近的邻居（cosine similarity）。</p>
 
@@ -8462,7 +8478,11 @@ python train_pretrain.py `
         而是数据 / 优化器 / 通信 / 评测的 4 层叠加复杂度。
       </p>
 
-      <h3 id="attn-trace">17.5 🎬 注意力实时追踪 — 看 hidden state 一层层"被改写"</h3>
+      </section>
+
+    <!-- §17.5 注意力追踪 (真实 forward) 单独成 E2E section -->
+    <section id="e2e-attn-sec" class="section" data-track="e2e">
+      <h3 id="attn-trace">17.5 🎬 注意力实时追踪 <span class="e2e-badge real">真实</span> — 看 hidden state 一层层"被改写"</h3>
 
       <p>这个工具把 minimind 跑一次真实 forward 时, <strong>8 层 Transformer 每层的 K/Q/V / attention 矩阵 / hidden state 范数</strong> 全部抓出来。
         输入任意文本, 单步追踪它从字符到 logits 的完整旅程, 看 hidden state 在每层<em>真实改写了多少</em>。</p>
