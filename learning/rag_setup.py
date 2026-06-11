@@ -32,6 +32,13 @@ import os
 import sys
 from pathlib import Path
 
+# Windows 上 pyarrow 的 C 扩展必须在 torch 之前加载, 否则 access violation 崩溃。
+# sentence_transformers 内部会先 import torch, 所以这里抢先把 datasets(→pyarrow) 拉起来。
+try:
+    import datasets  # noqa: F401
+except ImportError:
+    pass
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TAIHANG = Path(r"C:/code-base/Taihang-Trade")
 DEFAULT_CHROMA = ROOT / "chroma_memory_lake"

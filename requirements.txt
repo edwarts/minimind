@@ -1,4 +1,6 @@
-datasets==3.6.0
+# datasets/transformers/sentence-transformers 于 2026-06 升级以支持 Qwen3.5 (arch=qwen3_5 需要 transformers>=5.2)
+# 回滚清单: learning/pip_freeze_backup_before_tf5.txt
+datasets>=4.0.0
 datasketch==1.6.4
 Flask==3.0.3
 Flask_Cors==4.0.0
@@ -15,10 +17,10 @@ psutil==5.9.8
 pydantic==2.11.5
 rich==13.7.1
 scikit_learn==1.5.1
-sentence_transformers==2.3.1
+sentence_transformers>=5.5.1
 simhash==2.1.2
 tiktoken==0.10.0
-transformers==4.57.1
+transformers>=5.2
 jinja2==3.1.2
 jsonlines==4.0.0
 trl==0.13.0

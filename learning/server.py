@@ -1513,6 +1513,19 @@ def vocab_extend_preview():
 # =============================================================================
 #  HF 模型实验台 — /api/hf/*  (Qwen3.5-4B / 任意 CausalLM, 真实加载推理)
 # =============================================================================
+def _qwen35_hint(ver):
+    try:
+        major, minor = (int(x) for x in ver.split(".")[:2])
+        ok = (major, minor) >= (5, 2)
+    except Exception:
+        ok = False
+    if ok:
+        return f"✅ transformers {ver} 已支持 Qwen3.5 系列, 直接加载即可 (回滚清单在 learning/pip_freeze_backup_before_tf5.txt)"
+    return (f"Qwen3.5 系列需要 transformers>=5.2 (当前 {ver}). "
+            "升级: .venv\\Scripts\\pip install -U \"transformers>=5.2\" "
+            "(升级前建议先 pip freeze > backup.txt)")
+
+
 def _hf_state():
     return APP_STATE.setdefault("hf", {"model": None, "tokenizer": None, "meta": None})
 
@@ -1547,9 +1560,7 @@ def hf_status():
         "vram": vram,
         "cached_models": cached,
         "loaded": hf.get("meta"),
-        "qwen35_hint": "Qwen3.5 系列需要 transformers>=5.2 (当前 " + _tf.__version__ +
-                       "). 升级: .venv\\Scripts\\pip install -U \"transformers>=5.2\" "
-                       "(升级前注意: minimind 训练脚本未在 5.x 验证, 建议先备份 venv 或快照 pip freeze)",
+        "qwen35_hint": _qwen35_hint(_tf.__version__),
     })
 
 
@@ -1575,9 +1586,15 @@ def hf_load():
         }
         if not only_tokenizer:
             dmap = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
-            model = AutoModelForCausalLM.from_pretrained(
-                model_id, torch_dtype=dmap.get(dtype_s, torch.bfloat16),
-                device_map="auto", trust_remote_code=True)
+            dt = dmap.get(dtype_s, torch.bfloat16)
+            try:
+                # transformers >= 5.x 用 dtype=
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_id, dtype=dt, device_map="auto", trust_remote_code=True)
+            except TypeError:
+                # transformers 4.x 用 torch_dtype=
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_id, torch_dtype=dt, device_map="auto", trust_remote_code=True)
             model.eval()
             cfgd = model.config.to_dict() if hasattr(model.config, "to_dict") else {}
             meta.update({
