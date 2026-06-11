@@ -1057,6 +1057,597 @@ def quick_train():
         return jsonify({"ok": False, "error": str(e), "trace": tb}), 500
 
 
+# =============================================================================
+#  单步推理台 — /api/step_generate
+#  无状态协议: 客户端持有 ids 数组, 每次调用真实 forward 一次拿下一位置的候选。
+#  choice=null 仅初始化/刷新候选; choice="sample" 服务端按 T/top-p 采样一个;
+#  choice=<int> 用户点选强制该 token ("你来当采样器")。撤销 = 客户端回退 ids。
+# =============================================================================
+def _tok_display(tokenizer, prev_ids, tid):
+    """单个候选 token 的可视文本: 增量 decode, 半个字时回退到原始字节形式。"""
+    try:
+        prev = tokenizer.decode(prev_ids, skip_special_tokens=False) if prev_ids else ""
+        cur = tokenizer.decode(list(prev_ids) + [int(tid)], skip_special_tokens=False)
+        seg = cur[len(prev):]
+        if seg and "�" not in seg:
+            return seg
+    except Exception:
+        pass
+    return _safe_convert(tokenizer, int(tid)) or f"<{int(tid)}>"
+
+
+def _last_logits(model, ids, device):
+    input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+    with torch.no_grad():
+        out = model(input_ids)
+    return out.logits[0, -1, :].float()
+
+
+def _candidates_from_logits(logits, tokenizer, ids, temperature, top_p, top_k):
+    """返回 top_k 候选 + 标注哪些在 top-p 核内。prob = 全词表 softmax(z/T)。"""
+    t = max(float(temperature), 1e-5)
+    probs = torch.softmax(logits / t, dim=-1)
+    sorted_p, sorted_i = torch.sort(probs, descending=True)
+    cum = torch.cumsum(sorted_p, dim=-1)
+    # top-p 核: 累计概率首次超过 top_p 的位置之前(含)的 token
+    in_nucleus = cum - sorted_p < float(top_p)
+    k = max(1, min(int(top_k), 50))
+    out = []
+    for rank in range(min(k, sorted_p.numel())):
+        tid = int(sorted_i[rank])
+        out.append({
+            "id": tid,
+            "tok": _tok_display(tokenizer, ids, tid),
+            "prob": float(sorted_p[rank]),
+            "logit": float(logits[tid]),
+            "in_topp": bool(in_nucleus[rank]),
+        })
+    return out
+
+
+def _sample_token(logits, temperature, top_p):
+    """与 _stream_tokens 一致的 top-p 采样, 返回 token id。"""
+    t = max(float(temperature), 1e-5)
+    lg = logits.unsqueeze(0) / t
+    sorted_logits, sorted_idx = torch.sort(lg, descending=True)
+    cumulative = torch.softmax(sorted_logits, dim=-1).cumsum(-1)
+    mask = cumulative > float(top_p)
+    mask[..., 1:] = mask[..., :-1].clone()
+    mask[..., 0] = False
+    sorted_logits[mask] = -float("inf")
+    filtered = torch.zeros_like(lg).scatter_(1, sorted_idx, sorted_logits)
+    probs = torch.softmax(filtered, dim=-1)
+    return int(torch.multinomial(probs, num_samples=1).item())
+
+
+MAX_STEPGEN_LEN = 768
+
+@app.route("/api/step_generate", methods=["POST"])
+def step_generate():
+    if APP_STATE["model"] is None:
+        return jsonify({"ok": False, "error": "未加载 minimind 模型, 先到 §14.5.3 加载权重"}), 400
+    body = request.get_json(force=True)
+    return _step_generate_impl(
+        APP_STATE["model"], APP_STATE["tokenizer"], APP_STATE["device"], body,
+        max_len=MAX_STEPGEN_LEN,
+    )
+
+
+def _step_generate_impl(model, tokenizer, device, body, max_len):
+    """minimind 和 HF 模型共用的单步生成实现。"""
+    try:
+        ids = body.get("ids") or []
+        n_prompt = int(body.get("n_prompt") or 0)
+        choice = body.get("choice", None)
+        temperature = float(body.get("temperature", 0.85))
+        top_p = float(body.get("top_p", 0.85))
+        top_k = int(body.get("top_k", 10))
+
+        # ── 初始化: 把 text 编码成 prompt ids ──
+        if not ids:
+            text = (body.get("text") or "").strip()
+            if not text:
+                return jsonify({"ok": False, "error": "输入为空"}), 400
+            mode = body.get("mode", "chat")
+            if mode == "chat" and getattr(tokenizer, "chat_template", None):
+                rendered = tokenizer.apply_chat_template(
+                    [{"role": "user", "content": text}],
+                    tokenize=False, add_generation_prompt=True)
+                ids = tokenizer.encode(rendered, add_special_tokens=False)
+            else:
+                bos = tokenizer.bos_token or ""
+                ids = tokenizer.encode(bos + text, add_special_tokens=False)
+            ids = ids[:max_len]
+            n_prompt = len(ids)
+            appended = None
+        else:
+            ids = [int(i) for i in ids][:max_len]
+            appended = None
+            if choice is not None and choice != "sample":
+                # 用户点选: 强制该 token
+                tid = int(choice)
+                appended = {"id": tid, "tok": _tok_display(tokenizer, ids, tid), "forced": True}
+                ids = ids + [tid]
+            elif choice == "sample":
+                logits = _last_logits(model, ids, device)
+                tid = _sample_token(logits, temperature, top_p)
+                appended = {"id": tid, "tok": _tok_display(tokenizer, ids, tid), "forced": False}
+                ids = ids + [tid]
+
+        if len(ids) >= max_len:
+            return jsonify({"ok": False, "error": f"序列达到上限 {max_len}, 请重置"}), 400
+
+        # ── forward 一次, 算下一位置候选 ──
+        t0 = time.time()
+        logits = _last_logits(model, ids, device)
+        fwd_ms = (time.time() - t0) * 1000
+        cands = _candidates_from_logits(logits, tokenizer, ids, temperature, top_p, top_k)
+
+        eos_id = tokenizer.eos_token_id
+        is_eos = bool(appended and eos_id is not None and appended["id"] == eos_id)
+        gen_ids = ids[n_prompt:]
+        return jsonify({
+            "ok": True,
+            "ids": ids,
+            "n_prompt": n_prompt,
+            "appended": appended,
+            "candidates": cands,
+            "is_eos": is_eos,
+            "eos_id": eos_id,
+            "n_generated": len(gen_ids),
+            "text_generated": _safe_decode(tokenizer, gen_ids) if gen_ids else "",
+            "forward_ms": round(fwd_ms, 1),
+        })
+    except torch.cuda.OutOfMemoryError as e:
+        torch.cuda.empty_cache()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:200]}"}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/step_generate] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# =============================================================================
+#  单步训练台 — /api/train_session/*
+#  start: 深拷贝当前模型到独立 session (不污染聊天用的模型) + AdamW
+#  step:  跑 N 步真实 optimizer step, 返回 loss / 各组梯度范数 / 权重位移 / 预览
+#  free:  释放
+# =============================================================================
+def _param_group(name):
+    if "embed_tokens" in name: return "embedding"
+    if any(k in name for k in ("q_proj", "k_proj", "v_proj", "o_proj")): return "attention"
+    if any(k in name for k in ("gate_proj", "up_proj", "down_proj", "experts", "mlp")): return "ffn"
+    if "lm_head" in name: return "lm_head"
+    if "norm" in name: return "norm"
+    return "other"
+
+
+def _grad_norms_by_group(model):
+    sums = {}
+    for n, p in model.named_parameters():
+        if p.grad is None:
+            continue
+        g = _param_group(n)
+        sums[g] = sums.get(g, 0.0) + float(p.grad.detach().float().pow(2).sum())
+    return {g: round(v ** 0.5, 6) for g, v in sums.items()}
+
+
+def _weight_delta_by_group(model, init_cpu):
+    sums = {}
+    for n, p in model.named_parameters():
+        if n not in init_cpu:
+            continue
+        g = _param_group(n)
+        d = (p.detach().float().cpu() - init_cpu[n]).pow(2).sum()
+        sums[g] = sums.get(g, 0.0) + float(d)
+    return {g: round(v ** 0.5, 6) for g, v in sums.items()}
+
+
+def _greedy_preview(model, tokenizer, device, prompt_ids, max_new=12):
+    ids = list(prompt_ids)
+    model.eval()
+    with torch.no_grad():
+        for _ in range(max_new):
+            logits = _last_logits(model, ids, device)
+            nxt = int(torch.argmax(logits))
+            ids.append(nxt)
+            if tokenizer.eos_token_id is not None and nxt == tokenizer.eos_token_id:
+                break
+    model.train()
+    return _safe_decode(tokenizer, ids[len(prompt_ids):])
+
+
+@app.route("/api/train_session/start", methods=["POST"])
+def train_session_start():
+    if APP_STATE["model"] is None:
+        return jsonify({"ok": False, "error": "未加载模型, 先到 §14.5.3 加载权重"}), 400
+    body = request.get_json(force=True)
+    text = (body.get("text") or "").strip()
+    lr = float(body.get("learning_rate", 1e-3))
+    if not text:
+        return jsonify({"ok": False, "error": "输入为空"}), 400
+    try:
+        import copy
+        _train_session_free_impl()
+        tokenizer = APP_STATE["tokenizer"]
+        device = APP_STATE["device"]
+        ids = tokenizer.encode(text, add_special_tokens=False)[:96]
+        if len(ids) < 3:
+            return jsonify({"ok": False, "error": "需要至少 3 个 token"}), 400
+
+        model = copy.deepcopy(APP_STATE["model"]).to(device)
+        model.train()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+        init_cpu = {n: p.detach().float().cpu().clone() for n, p in model.named_parameters()}
+
+        n_prompt = max(2, len(ids) // 3)   # 前 1/3 作为预览 prompt
+        sess = {
+            "model": model, "optimizer": optimizer, "init_cpu": init_cpu,
+            "ids": ids, "text": text, "lr": lr, "step": 0,
+            "n_prompt": n_prompt,
+            "history": [],
+        }
+        APP_STATE["train_session"] = sess
+
+        # 初始状态: loss + 末位置 target prob + 预览
+        x = torch.tensor([ids[:-1]], dtype=torch.long, device=device)
+        y = torch.tensor([ids[1:]], dtype=torch.long, device=device)
+        model.eval()
+        with torch.no_grad():
+            out = model(x)
+            loss0 = float(torch.nn.functional.cross_entropy(
+                out.logits.reshape(-1, out.logits.size(-1)), y.reshape(-1)))
+            probs = torch.softmax(out.logits[0, -1, :].float(), dim=-1)
+            tgt_prob0 = float(probs[ids[-1]])
+        model.train()
+        preview0 = _greedy_preview(model, tokenizer, device, ids[:n_prompt])
+
+        return jsonify({
+            "ok": True,
+            "tokens": [{"id": int(t), "tok": _tok_display(tokenizer, ids[:i], int(t))}
+                       for i, t in enumerate(ids)],
+            "n_prompt": n_prompt,
+            "prompt_text": _safe_decode(tokenizer, ids[:n_prompt]),
+            "initial": {"loss": round(loss0, 4), "target_prob": tgt_prob0, "preview": preview0},
+            "lr": lr,
+            "params_m": round(sum(p.numel() for p in model.parameters()) / 1e6, 2),
+        })
+    except torch.cuda.OutOfMemoryError as e:
+        _train_session_free_impl()
+        return jsonify({"ok": False, "error": f"OOM (深拷贝模型需要双倍显存): {str(e)[:160]}",
+                        "suggestions": ["加载更小的模型", "重启 server.py 清显存"]}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/train_session/start] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/train_session/step", methods=["POST"])
+def train_session_step():
+    sess = APP_STATE.get("train_session")
+    if not sess:
+        return jsonify({"ok": False, "error": "没有训练 session, 先 start"}), 400
+    body = request.get_json(force=True)
+    n = max(1, min(int(body.get("n", 1)), 10))
+    try:
+        model, optimizer = sess["model"], sess["optimizer"]
+        tokenizer = APP_STATE["tokenizer"]
+        device = APP_STATE["device"]
+        ids = sess["ids"]
+        x = torch.tensor([ids[:-1]], dtype=torch.long, device=device)
+        y = torch.tensor([ids[1:]], dtype=torch.long, device=device)
+
+        steps_out = []
+        for _ in range(n):
+            out = model(x)
+            logits = out.logits
+            loss = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.size(-1)), y.reshape(-1))
+            optimizer.zero_grad()
+            loss.backward()
+            gnorms = _grad_norms_by_group(model)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            sess["step"] += 1
+            with torch.no_grad():
+                probs = torch.softmax(logits[0, -1, :].float(), dim=-1)
+                tgt_prob = float(probs[ids[-1]])
+            steps_out.append({
+                "step": sess["step"],
+                "loss": round(float(loss.item()), 4),
+                "target_prob": tgt_prob,
+                "grad_norms": gnorms,
+            })
+        delta = _weight_delta_by_group(model, sess["init_cpu"])
+        preview = _greedy_preview(model, tokenizer, device, ids[:sess["n_prompt"]])
+        sess["history"].extend(steps_out)
+        return jsonify({
+            "ok": True, "steps": steps_out,
+            "weight_delta": delta,
+            "preview": preview,
+            "total_steps": sess["step"],
+        })
+    except torch.cuda.OutOfMemoryError as e:
+        torch.cuda.empty_cache()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:160]}"}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/train_session/step] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+def _train_session_free_impl():
+    sess = APP_STATE.pop("train_session", None)
+    if sess:
+        sess.pop("model", None)
+        sess.pop("optimizer", None)
+        sess.pop("init_cpu", None)
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+@app.route("/api/train_session/free", methods=["POST"])
+def train_session_free():
+    _train_session_free_impl()
+    return jsonify({"ok": True})
+
+
+# =============================================================================
+#  数据集真实样本查看 — /api/dataset/peek
+# =============================================================================
+@app.route("/api/dataset/peek", methods=["POST"])
+def dataset_peek():
+    body = request.get_json(force=True)
+    fname = (body.get("file") or "").strip()
+    n = max(1, min(int(body.get("n", 3)), 5))
+    ds_dir = (ROOT / "dataset").resolve()
+    p = (ds_dir / fname).resolve()
+    if p.parent != ds_dir or p.suffix != ".jsonl" or not p.exists():
+        return jsonify({"ok": False, "error": f"文件不可用: {fname}"}), 404
+
+    def _trunc(v, lim=300):
+        if isinstance(v, str):
+            return v[:lim] + ("…" if len(v) > lim else "")
+        if isinstance(v, list):
+            return [_trunc(x, lim) for x in v[:6]]
+        if isinstance(v, dict):
+            return {k: _trunc(x, lim) for k, x in list(v.items())[:12]}
+        return v
+
+    samples = []
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if i >= n:
+                    break
+                line = line.strip()
+                try:
+                    samples.append(_trunc(json.loads(line)))
+                except Exception:
+                    samples.append({"_raw": line[:300]})
+        return jsonify({"ok": True, "file": fname, "n": len(samples),
+                        "size_mb": round(p.stat().st_size / 1e6, 1), "samples": samples})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# =============================================================================
+#  词表扩充预览 — /api/vocab/extend_preview
+#  真实 tokenizers 调用: 在内存里 add_tokens, 对比前后压缩率。不写任何文件。
+# =============================================================================
+def _load_vocab_pack(pack):
+    pdir = Path(__file__).resolve().parent / "vocab_packs"
+    f = pdir / f"{pack}.txt"
+    if not f.exists():
+        return None
+    words = []
+    for line in f.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            words.append(line)
+    return words
+
+
+@app.route("/api/vocab/extend_preview", methods=["POST"])
+def vocab_extend_preview():
+    body = request.get_json(force=True)
+    pack = (body.get("pack") or "").strip()
+    custom = [w.strip() for w in (body.get("custom") or []) if w.strip()]
+    sample = (body.get("sample_text") or "").strip()
+    try:
+        from transformers import AutoTokenizer
+        words = list(custom)
+        if pack:
+            pw = _load_vocab_pack(pack)
+            if pw is None:
+                return jsonify({"ok": False, "error": f"词表包不存在: {pack}",
+                                "available": [p.stem for p in (Path(__file__).resolve().parent / 'vocab_packs').glob('*.txt')]}), 404
+            words += pw
+        words = list(dict.fromkeys(words))[:500]
+        if not words:
+            return jsonify({"ok": False, "error": "没有词条"}), 400
+
+        # 全新 tokenizer 实例 (不动 APP_STATE 共享的那个)
+        tok = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+        vocab_before = len(tok.get_vocab())
+
+        analysis = []
+        to_add = []
+        for w in words:
+            wid = tok.encode(w, add_special_tokens=False)
+            single = len(wid) == 1
+            if not single:
+                to_add.append(w)
+            analysis.append({"w": w, "n_tokens_before": len(wid), "already_single": single})
+
+        n_added = tok.add_tokens(to_add)
+        vocab_after = len(tok.get_vocab())
+
+        result = {"ok": True, "vocab_before": vocab_before, "vocab_after": vocab_after,
+                  "n_words": len(words), "n_added": n_added,
+                  "n_already_single": sum(1 for a in analysis if a["already_single"]),
+                  "words": analysis[:200]}
+
+        if sample:
+            tok0 = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+            ids0 = tok0.encode(sample, add_special_tokens=False)
+            ids1 = tok.encode(sample, add_special_tokens=False)
+            t0, p0 = _tokens_for_display(tok0, ids0)
+            t1, p1 = _tokens_for_display(tok, ids1)
+            result["sample"] = {
+                "text": sample[:300],
+                "n_before": len(ids0), "n_after": len(ids1),
+                "saved_pct": round((1 - len(ids1) / max(len(ids0), 1)) * 100, 1),
+                "tokens_before": t0, "partial_before": p0,
+                "tokens_after": t1, "partial_after": p1,
+            }
+        return jsonify(result)
+    except Exception as e:
+        import traceback
+        print(f"[/api/vocab/extend_preview] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# =============================================================================
+#  HF 模型实验台 — /api/hf/*  (Qwen3.5-4B / 任意 CausalLM, 真实加载推理)
+# =============================================================================
+def _hf_state():
+    return APP_STATE.setdefault("hf", {"model": None, "tokenizer": None, "meta": None})
+
+
+def _hf_free_impl():
+    hf = _hf_state()
+    hf["model"] = None
+    hf["tokenizer"] = hf["tokenizer"]  # tokenizer 很小, 保留无妨; 但 meta 标注
+    if hf.get("meta"):
+        hf["meta"]["model_loaded"] = False
+    import gc
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+@app.route("/api/hf/status")
+def hf_status():
+    import transformers as _tf
+    cached = []
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    if hub.is_dir():
+        for d in sorted(hub.glob("models--*")):
+            cached.append(d.name.replace("models--", "").replace("--", "/"))
+    hf = _hf_state()
+    vram = _vram_status() if torch.cuda.is_available() else None
+    return jsonify({
+        "ok": True,
+        "transformers_version": _tf.__version__,
+        "torch_version": torch.__version__,
+        "cuda": torch.cuda.is_available(),
+        "vram": vram,
+        "cached_models": cached,
+        "loaded": hf.get("meta"),
+        "qwen35_hint": "Qwen3.5 系列需要 transformers>=5.2 (当前 " + _tf.__version__ +
+                       "). 升级: .venv\\Scripts\\pip install -U \"transformers>=5.2\" "
+                       "(升级前注意: minimind 训练脚本未在 5.x 验证, 建议先备份 venv 或快照 pip freeze)",
+    })
+
+
+@app.route("/api/hf/load", methods=["POST"])
+def hf_load():
+    body = request.get_json(force=True)
+    model_id = (body.get("model_id") or "").strip()
+    only_tokenizer = bool(body.get("only_tokenizer", False))
+    dtype_s = body.get("dtype", "bfloat16")
+    if not model_id:
+        return jsonify({"ok": False, "error": "model_id 为空"}), 400
+    try:
+        from transformers import AutoTokenizer, AutoModelForCausalLM
+        hf = _hf_state()
+        t0 = time.time()
+        tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+        meta = {
+            "model_id": model_id,
+            "vocab_size": len(tok.get_vocab()),
+            "has_chat_template": bool(getattr(tok, "chat_template", None)),
+            "model_loaded": False,
+            "tokenizer_loaded": True,
+        }
+        if not only_tokenizer:
+            dmap = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
+            model = AutoModelForCausalLM.from_pretrained(
+                model_id, torch_dtype=dmap.get(dtype_s, torch.bfloat16),
+                device_map="auto", trust_remote_code=True)
+            model.eval()
+            cfgd = model.config.to_dict() if hasattr(model.config, "to_dict") else {}
+            meta.update({
+                "model_loaded": True,
+                "params_b": round(sum(p.numel() for p in model.parameters()) / 1e9, 2),
+                "dtype": dtype_s,
+                "num_layers": cfgd.get("num_hidden_layers"),
+                "hidden_size": cfgd.get("hidden_size"),
+                "arch": (cfgd.get("architectures") or [""])[0],
+            })
+            hf["model"] = model
+        else:
+            hf["model"] = None
+        hf["tokenizer"] = tok
+        meta["load_s"] = round(time.time() - t0, 1)
+        hf["meta"] = meta
+        return jsonify({"ok": True, "meta": meta})
+    except torch.cuda.OutOfMemoryError as e:
+        _hf_free_impl()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:200]}",
+                        "suggestions": ["先到 §14.5.3 释放 minimind 模型", "换更小的模型 (Qwen3.5-0.8B)",
+                                        "dtype 用 bfloat16"]}), 507
+    except Exception as e:
+        msg = str(e)
+        hints = []
+        low = msg.lower()
+        if any(k in low for k in ("model type", "architecture", "does not recognize", "keyerror", "qwen3_5", "qwen3.5")):
+            hints.append("这个架构可能需要更新 transformers: .venv\\Scripts\\pip install -U \"transformers>=5.2\"")
+            hints.append("注意: 升级后 minimind 训练脚本未验证, 建议先 pip freeze > backup.txt")
+        if "connection" in low or "offline" in low or "couldn't connect" in low:
+            hints.append("联网下载失败: 检查网络/代理, 或先在有网环境 huggingface-cli download " + model_id)
+        import traceback
+        print(f"[/api/hf/load] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": msg[:400], "suggestions": hints}), 500
+
+
+@app.route("/api/hf/tokenize", methods=["POST"])
+def hf_tokenize():
+    hf = _hf_state()
+    if hf.get("tokenizer") is None:
+        return jsonify({"ok": False, "error": "HF tokenizer 未加载, 先 /api/hf/load"}), 400
+    body = request.get_json(force=True)
+    text = body.get("text", "")
+    try:
+        tok = hf["tokenizer"]
+        ids = tok.encode(text, add_special_tokens=False)[:512]
+        tokens, partial = _tokens_for_display(tok, ids)
+        return jsonify({"ok": True, "tokens": tokens, "ids": ids, "partial": partial,
+                        "count": len(ids), "model_id": (hf.get("meta") or {}).get("model_id")})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/hf/step_generate", methods=["POST"])
+def hf_step_generate():
+    hf = _hf_state()
+    if hf.get("model") is None:
+        return jsonify({"ok": False, "error": "HF 模型未加载 (可能只加载了 tokenizer)。"
+                        " 用完整模式重新加载后再来单步推理。"}), 400
+    body = request.get_json(force=True)
+    device = next(hf["model"].parameters()).device
+    return _step_generate_impl(hf["model"], hf["tokenizer"], device, body, max_len=2048)
+
+
+@app.route("/api/hf/free", methods=["POST"])
+def hf_free():
+    _hf_free_impl()
+    return jsonify({"ok": True})
+
+
 @app.route("/api/attention_trace", methods=["POST"])
 def attention_trace():
     """逐层追踪 attention 内部状态 (供 §17.5 实时追踪面板使用).

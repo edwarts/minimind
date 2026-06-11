@@ -28,7 +28,40 @@ document.addEventListener('DOMContentLoaded', () => {
   initVocab();         // §17.3 词表浏览器
   initAttnTrace();     // §17.5 注意力实时追踪
   initQuickTrain();    // §17.1.5 真实学习演示
+  initStepGen();       // §17.6 单步推理台 (真实, 你来当采样器)
+  initHFPanel();       // §17.6.5 HF 模型加载 + 17.6.6 分词器对比
+  initTrainStepLab();  // §17.7 单步训练台 (真实反向传播)
+  initVocabExtendReal(); // §17.3.4 真实扩充对比
+  initCurriculum();    // §1.5 学习路线图进度
 });
+
+/* ---------- §1.5 学习路线图: localStorage 进度 ---------- */
+function initCurriculum() {
+  const wrap = document.getElementById('curLevels');
+  if (!wrap) return;
+  const KEY = 'mm-curriculum-v1';
+  const state = JSON.parse(localStorage.getItem(KEY) || '{}');
+  const boxes = wrap.querySelectorAll('input[data-cur]');
+  function paint() {
+    const done = [...boxes].filter(b => b.checked).length;
+    const pct = Math.round(done / boxes.length * 100);
+    document.getElementById('curFill').style.width = pct + '%';
+    document.getElementById('curPct').textContent = pct + '% (' + done + '/' + boxes.length + ')';
+    wrap.querySelectorAll('.cur-level').forEach(lv => {
+      const cb = lv.querySelector('input[data-cur]');
+      lv.classList.toggle('done', cb && cb.checked);
+    });
+  }
+  boxes.forEach(b => {
+    b.checked = !!state[b.dataset.cur];
+    b.addEventListener('change', () => {
+      state[b.dataset.cur] = b.checked;
+      localStorage.setItem(KEY, JSON.stringify(state));
+      paint();
+    });
+  });
+  paint();
+}
 
 /* ---------- KaTeX 渲染 ---------- */
 function initKaTeX() {
@@ -2697,14 +2730,40 @@ async function labRefreshDatasets() {
               <td><span class="lab-ds-stage">${it.stage}</span></td>
               <td>${it.exists
                   ? (it.warn ? `<span class="warn" title="${it.warn}">⚠️ ${it.warn}</span>` : '<span class="ok">✅ 已下载</span>')
-                  : '<span class="bad">❌ 缺失</span>'}</td>
+                  : '<span class="bad">❌ 缺失</span>'}
+                ${it.exists ? `<button class="ds-peek-btn" data-file="${escapeHtml(it.name)}" title="看 3 条真实样本">👀</button>` : ''}</td>
             </tr>
+            <tr class="ds-peek-row" id="dspeek-${escapeHtml(it.name).replace(/[^a-zA-Z0-9_-]/g, '_')}" style="display:none"><td colspan="5"></td></tr>
           `).join('')}
         </tbody>
       </table>
     `;
+    el.querySelectorAll('.ds-peek-btn').forEach(b => b.addEventListener('click', () => labPeekDataset(b.dataset.file)));
   } catch (e) {
     el.innerHTML = `<em style="color:var(--bad)">读取失败：${e.message}</em>`;
+  }
+}
+
+async function labPeekDataset(fname) {
+  const row = document.getElementById('dspeek-' + fname.replace(/[^a-zA-Z0-9_-]/g, '_'));
+  if (!row) return;
+  const cell = row.querySelector('td');
+  if (row.style.display !== 'none') { row.style.display = 'none'; return; }   // toggle 收起
+  row.style.display = '';
+  cell.innerHTML = '⏳ 读取真实样本...';
+  try {
+    const r = await fetch(LAB.apiBase + '/api/dataset/peek', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: fname, n: 3 })
+    });
+    const j = await r.json();
+    if (!j.ok) { cell.innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(j.error || '')}</span>`; return; }
+    cell.innerHTML = `<div class="ds-peek-box">
+      <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">📄 ${escapeHtml(fname)} (${j.size_mb} MB) 的前 ${j.n} 条<b>真实</b>样本 — 这就是训练时一行行喂给模型的数据:</div>
+      ${j.samples.map((s, i) => `<pre class="ds-peek-pre"><code>${escapeHtml(JSON.stringify(s, null, 1).slice(0, 1200))}</code></pre>`).join('')}
+    </div>`;
+  } catch (e) {
+    cell.innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(e.message)}</span>`;
   }
 }
 
@@ -4892,4 +4951,358 @@ function drawQTrainChart(svgId, xs, ys, color, yMin, yMax) {
     <polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>
     ${valid.map(p => `<circle cx="${xScale(p.x).toFixed(1)}" cy="${yScale(p.y).toFixed(1)}" r="2" fill="${color}"/>`).join('')}
   `;
+}
+
+
+/* =========================================================================
+ *  §17.6 单步推理台 — 真实模型, 你来当采样器
+ *  无状态协议: 前端持有 ids + 撤销栈, 每次操作 = 后端一次真实 forward
+ * ========================================================================= */
+const SG = { ids: null, nPrompt: 0, hist: [], seq: [], auto: null, busy: false };
+
+function sgApi() {
+  return document.getElementById('sgSource').value === 'hf' ? '/api/hf/step_generate' : '/api/step_generate';
+}
+function sgParams() {
+  return {
+    temperature: +document.getElementById('sgTemp').value,
+    top_p: +document.getElementById('sgTopP').value,
+    top_k: +document.getElementById('sgTopK').value,
+  };
+}
+async function sgPost(payload) {
+  const r = await fetch(LAB.apiBase + sgApi(), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign(sgParams(), payload)),
+  });
+  return r.json();
+}
+
+function sgRenderSeq() {
+  const seqEl = document.getElementById('sgSeq');
+  seqEl.innerHTML = SG.seq.map(t => {
+    const a = t.prob == null ? 0.25 : 0.15 + Math.min(t.prob, 1) * 0.75;
+    return `<span class="sg-tok ${t.forced ? 'forced' : ''}" title="p=${t.prob == null ? '?' : (t.prob * 100).toFixed(1) + '%'}${t.forced ? ' (你强制选的)' : ''}" style="background:rgba(99,102,241,${a})">${escapeHtml(t.tok)}</span>`;
+  }).join('') || '<span style="color:var(--text-dim);font-size:12px">(还没生成, 点下面的按钮)</span>';
+}
+
+function sgRenderCands(d) {
+  const el = document.getElementById('sgCands');
+  el.innerHTML = d.candidates.map(c => `
+    <button class="sg-cand ${c.in_topp ? '' : 'cut'}" data-id="${c.id}" data-prob="${c.prob}"
+            title="${c.in_topp ? 'top-p 核内' : '已被 top-p 砍掉 (采样不会选到, 但你可以强制)'} logit=${c.logit.toFixed(2)}">
+      <span class="sg-cand-tok">${escapeHtml(c.tok)}</span>
+      <span class="sg-cand-bar"><span class="sg-cand-fill" style="width:${Math.max(c.prob * 100, 1.2)}%"></span></span>
+      <span class="sg-cand-p">${(c.prob * 100).toFixed(1)}%</span>
+      ${c.in_topp ? '' : '<span class="sg-cand-cut">✂ top-p 外</span>'}
+    </button>`).join('');
+  el.querySelectorAll('.sg-cand').forEach(b => b.addEventListener('click', () => sgStep(+b.dataset.id, +b.dataset.prob)));
+  document.getElementById('sgText').textContent = d.text_generated || '(空)';
+  document.getElementById('sgMeta').textContent =
+    `prompt ${d.n_prompt} tok · 已生成 ${d.n_generated} tok · forward ${d.forward_ms}ms` + (d.is_eos ? ' · 🏁 遇到 EOS' : '');
+}
+
+function sgApply(d, appendedProb, forced) {
+  if (!d.ok) {
+    document.getElementById('sgStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>` +
+      (d.error && d.error.includes('未加载') ? ' — 先到 §14.5.3 (minimind) 或 §17.6.5 (HF) 加载模型' : '');
+    return false;
+  }
+  SG.hist.push(SG.ids ? SG.ids.length : 0);
+  SG.ids = d.ids; SG.nPrompt = d.n_prompt;
+  if (d.appended) SG.seq.push({ tok: d.appended.tok, prob: appendedProb, forced: !!forced });
+  sgRenderSeq(); sgRenderCands(d);
+  document.getElementById('sgBoard').style.display = '';
+  document.getElementById('sgStatus').textContent = '';
+  return true;
+}
+
+async function sgInit() {
+  if (SG.busy) return;
+  const online = await vocabEnsureBackend();
+  if (!online) { document.getElementById('sgStatus').innerHTML = '🟡 后端离线: <code>cd learning &amp;&amp; .\\start.ps1</code>'; return; }
+  SG.busy = true; SG.ids = null; SG.hist = []; SG.seq = [];
+  document.getElementById('sgStatus').textContent = '⏳ 真实 forward...';
+  try {
+    const d = await sgPost({ text: document.getElementById('sgPrompt').value, mode: document.getElementById('sgMode').value });
+    sgApply(d, null, false);
+  } catch (e) { document.getElementById('sgStatus').textContent = '❌ ' + e.message; }
+  SG.busy = false;
+}
+
+async function sgStep(choiceId, prob) {
+  if (SG.busy || !SG.ids) return;
+  SG.busy = true;
+  try {
+    const d = await sgPost({ ids: SG.ids, n_prompt: SG.nPrompt, choice: choiceId == null ? 'sample' : choiceId });
+    if (choiceId == null && d.ok && d.appended) {
+      const prev = document.querySelector(`.sg-cand[data-id="${d.appended.id}"]`);
+      prob = prev ? +prev.dataset.prob : null;
+    }
+    sgApply(d, prob, choiceId != null);
+    if (d.is_eos && SG.auto) sgStopAuto();
+  } catch (e) { document.getElementById('sgStatus').textContent = '❌ ' + e.message; }
+  SG.busy = false;
+}
+
+async function sgUndo() {
+  if (SG.busy || !SG.ids || SG.hist.length === 0) return;
+  const prevLen = SG.hist.pop();
+  if (prevLen === 0) { SG.ids = null; SG.seq = []; document.getElementById('sgBoard').style.display = 'none'; return; }
+  SG.busy = true;
+  SG.ids = SG.ids.slice(0, prevLen);
+  if (SG.seq.length) SG.seq.pop();
+  try {
+    const d = await sgPost({ ids: SG.ids, n_prompt: SG.nPrompt, choice: null });
+    if (d.ok) { SG.ids = d.ids; sgRenderSeq(); sgRenderCands(d); }
+  } catch (e) { /* keep */ }
+  SG.busy = false;
+}
+
+function sgStopAuto() {
+  if (SG.auto) { clearInterval(SG.auto); SG.auto = null; document.getElementById('sgAuto').textContent = '▶ 自动 ×10'; }
+}
+
+function initStepGen() {
+  const btn = document.getElementById('sgInit');
+  if (!btn) return;
+  bindRangePair('sgTemp', 'sgTempV'); bindRangePair('sgTopP', 'sgTopPV'); bindRangePair('sgTopK', 'sgTopKV');
+  btn.addEventListener('click', sgInit);
+  document.getElementById('sgSample').addEventListener('click', () => sgStep(null));
+  document.getElementById('sgUndo').addEventListener('click', sgUndo);
+  document.getElementById('sgAuto').addEventListener('click', () => {
+    if (SG.auto) { sgStopAuto(); return; }
+    let n = 0;
+    document.getElementById('sgAuto').textContent = '⏸ 停止';
+    SG.auto = setInterval(async () => {
+      if (SG.busy) return;
+      if (++n > 10 || !SG.ids) { sgStopAuto(); return; }
+      await sgStep(null);
+    }, 300);
+  });
+  ['sgTemp', 'sgTopP', 'sgTopK'].forEach(id => {
+    document.getElementById(id).addEventListener('change', async () => {
+      if (!SG.ids || SG.busy) return;
+      SG.busy = true;
+      try { const d = await sgPost({ ids: SG.ids, n_prompt: SG.nPrompt, choice: null }); if (d.ok) sgRenderCands(d); }
+      catch (e) { /* ignore */ }
+      SG.busy = false;
+    });
+  });
+}
+
+function bindRangePair(rid, vid) {
+  const r = document.getElementById(rid), v = document.getElementById(vid);
+  if (r && v) r.addEventListener('input', () => v.textContent = r.value);
+}
+
+
+/* =========================================================================
+ *  §17.6.5 HF 模型面板 + §17.6.6 分词器对比
+ * ========================================================================= */
+async function hfRefreshStatus() {
+  const el = document.getElementById('hfStatus');
+  if (!el) return;
+  const online = await vocabEnsureBackend();
+  if (!online) { el.innerHTML = '🟡 后端离线 (HF 面板需要 server.py)'; return; }
+  try {
+    const j = await (await fetch(LAB.apiBase + '/api/hf/status')).json();
+    const dl = document.getElementById('hfSuggest');
+    const suggestions = ['Qwen/Qwen3.5-0.8B', 'Qwen/Qwen3.5-4B', 'gpt2', ...(j.cached_models || [])];
+    dl.innerHTML = [...new Set(suggestions)].map(m => `<option value="${escapeHtml(m)}">`).join('');
+    const loaded = j.loaded
+      ? `✅ 已加载: <b>${escapeHtml(j.loaded.model_id)}</b> (vocab ${j.loaded.vocab_size}` +
+        (j.loaded.model_loaded ? `, ${j.loaded.params_b}B 参数, ${j.loaded.num_layers} 层, ${escapeHtml(j.loaded.arch || '')}` : ', 仅 tokenizer') + ')'
+      : '尚未加载 HF 模型';
+    el.innerHTML = `
+      ${loaded}<br>
+      <span style="color:var(--text-dim)">transformers ${j.transformers_version} · 本地已缓存 ${j.cached_models.length} 个模型` +
+      (j.vram ? ` · 显存空闲 ${j.vram.free_gb} GB` : '') + `</span><br>
+      <span style="color:var(--text-dim);font-size:11.5px">💡 ${escapeHtml(j.qwen35_hint)}</span>`;
+  } catch (e) { el.innerHTML = '❌ ' + escapeHtml(e.message); }
+}
+
+function initHFPanel() {
+  const btn = document.getElementById('hfLoadBtn');
+  if (!btn) return;
+  hfRefreshStatus();
+  btn.addEventListener('click', async () => {
+    const el = document.getElementById('hfStatus');
+    const mid = document.getElementById('hfModelId').value.trim();
+    const onlyTok = document.getElementById('hfOnlyTok').checked;
+    el.innerHTML = `⏳ 加载 <b>${escapeHtml(mid)}</b> ${onlyTok ? '(仅 tokenizer)' : '(完整模型, 没缓存会先下载, 4B 约 9GB)'} ...`;
+    try {
+      const j = await (await fetch(LAB.apiBase + '/api/hf/load', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_id: mid, only_tokenizer: onlyTok }),
+      })).json();
+      if (!j.ok) {
+        el.innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(j.error || '')}</span>` +
+          (j.suggestions || []).map(s => `<br><span style="color:var(--hl);font-size:12px">→ ${escapeHtml(s)}</span>`).join('');
+        return;
+      }
+      await hfRefreshStatus();
+    } catch (e) { el.innerHTML = '❌ ' + escapeHtml(e.message); }
+  });
+  document.getElementById('hfFreeBtn').addEventListener('click', async () => {
+    try { await fetch(LAB.apiBase + '/api/hf/free', { method: 'POST' }); } catch (e) { }
+    hfRefreshStatus();
+  });
+
+  document.getElementById('tcRun')?.addEventListener('click', async () => {
+    const out = document.getElementById('tcOut');
+    const text = document.getElementById('tcText').value;
+    out.innerHTML = '⏳ ...';
+    const pill = (t, i, partial) => `<span class="lab-tok-pill${partial ? ' partial' : ''}" style="border-color:${partial ? 'var(--text-dim)' : ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b'][i % 4]}">${escapeHtml(t)}</span>`;
+    try {
+      const [a, b] = await Promise.all([
+        fetch(LAB.apiBase + '/api/tokenize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).then(r => r.json()),
+        fetch(LAB.apiBase + '/api/hf/tokenize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }).then(r => r.json()),
+      ]);
+      let html = '';
+      if (a.ok) html += `<div class="tc-side"><b>minimind</b> (vocab 6400): <b>${a.count}</b> tokens<div class="tc-toks">${a.tokens.map((t, i) => pill(t, i, a.partial && a.partial[i])).join('')}</div></div>`;
+      html += b.ok
+        ? `<div class="tc-side"><b>${escapeHtml(b.model_id || 'HF')}</b>: <b>${b.count}</b> tokens — 同样文本省 <b>${a.ok ? Math.round((1 - b.count / a.count) * 100) : '?'}%</b><div class="tc-toks">${b.tokens.map((t, i) => pill(t, i, b.partial && b.partial[i])).join('')}</div></div>`
+        : `<div class="tc-side" style="color:var(--text-dim)">HF tokenizer 未加载 — 到上方 §17.6.5 选 <code>Qwen/Qwen3.5-0.8B</code> + 勾"仅 tokenizer", 秒级加载后再对比</div>`;
+      out.innerHTML = html;
+    } catch (e) { out.innerHTML = '❌ ' + escapeHtml(e.message); }
+  });
+}
+
+
+/* =========================================================================
+ *  §17.7 单步训练台 — 真实 forward/backward/step
+ * ========================================================================= */
+const TS = { active: false, losses: [], busy: false, p0: 0 };
+
+async function tsPost(url, payload) {
+  const r = await fetch(LAB.apiBase + url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  return r.json();
+}
+
+function tsRenderLoss() {
+  const el = document.getElementById('tsLossChart');
+  const L = TS.losses;
+  if (!L.length) { el.innerHTML = '<span style="font-size:11px;color:var(--text-dim)">还没训练</span>'; return; }
+  const max = Math.max(...L.map(x => x.loss));
+  el.innerHTML = L.slice(-60).map(x =>
+    `<span class="ts-bar" title="step ${x.step}: loss=${x.loss}" style="height:${Math.max(x.loss / max * 100, 2)}%"></span>`).join('');
+}
+
+function tsRenderGroups(elId, obj, color) {
+  const el = document.getElementById(elId);
+  const entries = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(...entries.map(e => e[1]), 1e-9);
+  el.innerHTML = entries.map(([k, v]) => `
+    <div class="stp-row" style="margin:3px 0"><span class="stp-rowlbl" style="min-width:84px">${k}</span>
+      <div class="hf-pred-bar" style="max-width:220px"><div class="hf-pred-fill" style="width:${Math.max(v / max * 100, 1.5)}%;background:${color}"></div></div>
+      <span class="hf-pred-pct" style="min-width:64px">${v < 0.01 ? v.toExponential(1) : v.toFixed(3)}</span></div>`).join('');
+}
+
+function tsApplyStep(d) {
+  if (!d.ok) { document.getElementById('tsStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; return; }
+  d.steps.forEach(s => TS.losses.push(s));
+  const last = d.steps[d.steps.length - 1];
+  tsRenderLoss();
+  tsRenderGroups('tsGrads', last.grad_norms, 'var(--hl)');
+  tsRenderGroups('tsDelta', d.weight_delta, 'var(--grad-3)');
+  document.getElementById('tsTgtBar').style.width = (last.target_prob * 100).toFixed(1) + '%';
+  document.getElementById('tsTgtVal').textContent = `P[最后一个 token] = ${(last.target_prob * 100).toFixed(2)}% (训练前 ${(TS.p0 * 100).toFixed(3)}%)`;
+  document.getElementById('tsPreview').textContent = d.preview || '(空)';
+  document.getElementById('tsMeta').textContent = `已训 ${d.total_steps} 步 · loss ${TS.losses[0] ? TS.losses[0].loss : '?'} → ${last.loss}`;
+}
+
+function initTrainStepLab() {
+  const btn = document.getElementById('tsStart');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    if (TS.busy) return;
+    const online = await vocabEnsureBackend();
+    if (!online) { document.getElementById('tsStatus').innerHTML = '🟡 后端离线: <code>cd learning &amp;&amp; .\\start.ps1</code>'; return; }
+    TS.busy = true; TS.losses = [];
+    document.getElementById('tsStatus').textContent = '⏳ 深拷贝模型 + 建立 optimizer...';
+    try {
+      const d = await tsPost('/api/train_session/start', { text: document.getElementById('tsText').value, learning_rate: 1e-3 });
+      if (!d.ok) { document.getElementById('tsStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; TS.busy = false; return; }
+      TS.active = true; TS.p0 = d.initial.target_prob;
+      document.getElementById('tsBoard').style.display = '';
+      document.getElementById('tsPromptShow').textContent = d.prompt_text;
+      document.getElementById('tsPreview').textContent = d.initial.preview || '(空)';
+      document.getElementById('tsTgtBar').style.width = (d.initial.target_prob * 100).toFixed(1) + '%';
+      document.getElementById('tsTgtVal').textContent = `P[最后一个 token] = ${(d.initial.target_prob * 100).toFixed(3)}% (还没训)`;
+      document.getElementById('tsGrads').innerHTML = '<span style="font-size:11px;color:var(--text-dim)">点"训练 1 步"看真实梯度</span>';
+      document.getElementById('tsDelta').innerHTML = '';
+      tsRenderLoss();
+      document.getElementById('tsStatus').innerHTML =
+        `✅ session 就绪 (${d.params_m}M 参数副本, lr=${d.lr}) · 初始 loss=<b>${d.initial.loss}</b> · ${d.tokens.length} tokens`;
+    } catch (e) { document.getElementById('tsStatus').textContent = '❌ ' + e.message; }
+    TS.busy = false;
+  });
+  document.getElementById('tsStep1').addEventListener('click', async () => {
+    if (TS.busy || !TS.active) return;
+    TS.busy = true;
+    try { tsApplyStep(await tsPost('/api/train_session/step', { n: 1 })); } catch (e) { }
+    TS.busy = false;
+  });
+  document.getElementById('tsStep10').addEventListener('click', async () => {
+    if (TS.busy || !TS.active) return;
+    TS.busy = true;
+    try { tsApplyStep(await tsPost('/api/train_session/step', { n: 10 })); } catch (e) { }
+    TS.busy = false;
+  });
+  document.getElementById('tsReset').addEventListener('click', async () => {
+    try { await tsPost('/api/train_session/free'); } catch (e) { }
+    TS.active = false; TS.losses = [];
+    document.getElementById('tsBoard').style.display = 'none';
+    document.getElementById('tsStatus').textContent = '已重置 (副本已丢弃, 原模型从未被改动)';
+  });
+  document.getElementById('tsPickDs').addEventListener('click', async () => {
+    const online = await vocabEnsureBackend();
+    if (!online) { document.getElementById('tsStatus').innerHTML = '🟡 后端离线'; return; }
+    try {
+      const d = await tsPost('/api/dataset/peek', { file: 'sft_mini_512.jsonl', n: 3 });
+      if (d.ok && d.samples.length) {
+        const s = d.samples[Math.floor(Math.random() * d.samples.length)];
+        const conv = s.conversations || [];
+        const txt = (conv.find(c => c.role === 'assistant') || {}).content || (conv[0] || {}).content || JSON.stringify(s);
+        document.getElementById('tsText').value = txt.slice(0, 60);
+        document.getElementById('tsStatus').textContent = '🎲 已从 sft_mini_512.jsonl 抽取真实样本 (截 60 字)';
+      } else { document.getElementById('tsStatus').textContent = '❌ ' + (d.error || '抽取失败'); }
+    } catch (e) { document.getElementById('tsStatus').textContent = '❌ ' + e.message; }
+  });
+}
+
+
+/* =========================================================================
+ *  §17.3.4 真实词表扩充对比
+ * ========================================================================= */
+function initVocabExtendReal() {
+  const btn = document.getElementById('vxRun');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    const out = document.getElementById('vxOut');
+    const online = await vocabEnsureBackend();
+    if (!online) { out.innerHTML = '🟡 后端离线: <code>cd learning &amp;&amp; .\\start.ps1</code>'; return; }
+    out.innerHTML = '⏳ 真实执行 add_tokens + 双份分词...';
+    try {
+      const d = await (await fetch(LAB.apiBase + '/api/vocab/extend_preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pack: document.getElementById('vxPack').value, sample_text: document.getElementById('vxSample').value }),
+      })).json();
+      if (!d.ok) { out.innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; return; }
+      const pill = (t, partial, after) => `<span class="lab-tok-pill${partial ? ' partial' : ''}" style="border-color:${partial ? 'var(--text-dim)' : (after ? 'var(--good)' : '#6366f1')}">${escapeHtml(t)}</span>`;
+      const s = d.sample || {};
+      out.innerHTML = `
+        <div class="stp-scalar">词表 <b>${d.vocab_before}</b> → <b>${d.vocab_after}</b> (+${d.n_added} 个新 token, ${d.n_already_single} 个本来就是单 token)</div>
+        ${s.text ? `
+        <div class="stp-grid2" style="margin-top:10px">
+          <div class="tc-side"><b>扩充前</b>: ${s.n_before} tokens<div class="tc-toks">${s.tokens_before.map((t, i) => pill(t, s.partial_before[i], false)).join('')}</div></div>
+          <div class="tc-side"><b>扩充后</b>: ${s.n_after} tokens (<b style="color:var(--good)">省 ${s.saved_pct}%</b>)<div class="tc-toks">${s.tokens_after.map((t, i) => pill(t, s.partial_after[i], true)).join('')}</div></div>
+        </div>` : ''}
+        <div style="font-size:11.5px;color:var(--text-dim);margin-top:8px">绿框 = 命中新加的领域 token。这是真实 tokenizers 库的结果, 没写任何文件; 要落盘 + resize 模型用下方的 extend_vocab.py 命令。</div>`;
+    } catch (e) { out.innerHTML = '❌ ' + escapeHtml(e.message); }
+  });
 }

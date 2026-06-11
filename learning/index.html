@@ -43,6 +43,7 @@
     </div>
     <ul class="toc" id="toc">
       <li><a href="#overview">📖 1. 项目概览</a></li>
+      <li><a href="#curriculum">🗺️ 1.5 学习路线图 (零基础→专家)</a></li>
       <li><a href="#setup">⚙️ 2. 快速开始</a></li>
       <li><a href="#walkthrough">✨ 2.5 最小可复现路线</a></li>
       <li><a href="#architecture">🏗️ 3. 模型架构</a>
@@ -116,6 +117,8 @@
           <li><a href="#e2e-vocab">🔍 17.3 词表浏览器</a></li>
           <li><a href="#vocab-extend">🔧 17.3.4 词表扩展</a></li>
           <li><a href="#attn-trace">🎬 17.5 注意力实时追踪</a></li>
+          <li><a href="#sg-lab">🎛️ 17.6 单步推理台 (你来当采样器)</a></li>
+          <li><a href="#ts-lab">🔥 17.7 单步训练台</a></li>
         </ul>
       </li>
       <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a>
@@ -124,6 +127,7 @@
           <li><a href="#minimind-9b-from-scratch">🛠️ 17.4.13 用 minimind 代码训 9B</a></li>
         </ul>
       </li>
+      <li><a href="#frontier">🧭 19. 2026 前沿架构对照</a></li>
       <li><a href="#glossary">📘 18. 术语表</a></li>
     </ul>
   </aside>
@@ -181,6 +185,94 @@
     </section>
 
     <!-- ============== Section 2: 快速开始 ============== -->
+    <!-- ============== Section 1.5: 零基础→专家 学习路线图 ============== -->
+    <section id="curriculum" class="section">
+      <h2><span class="num">1.5</span> 🗺️ 零基础 → 专家: 学习路线图</h2>
+      <p>这个教程内容很多, <strong>不需要按顺序全读</strong>。下面是一条经过设计的路线: 每一级都是
+        <strong>读一点理论 → 立刻上手对应的真实工具 → 自测</strong>。完成打勾会保存在浏览器里。
+        全部走完, 你对 LLM 的理解会超过绝大多数从业者。</p>
+
+      <div class="cur-progress">
+        <div class="cur-progress-bar"><div class="cur-progress-fill" id="curFill"></div></div>
+        <span id="curPct" class="cur-progress-txt">0%</span>
+      </div>
+
+      <div class="cur-levels" id="curLevels">
+
+        <div class="cur-level" data-lv="0">
+          <div class="cur-level-head"><span class="cur-lv-badge">L0</span> <b>名词扫盲</b> — "LLM 到底是个啥" <span class="cur-eta">~1 小时</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#overview">§1 项目概览</a> · <a href="#arch-hidden-meaning">§3.1.5 hidden 是什么</a> · <a href="#glossary">§18 术语表</a> (扫一遍, 不用背)</div>
+            <div class="cur-track">🛠️ <b>做</b>: <a href="#tokenizer">§5.1 BPE 演示</a>点 5 次"合并一步"; <a href="#curriculum">顶部切到 🎬 E2E tab</a> 感受真实 demo 长什么样 (不用懂)</div>
+            <details class="cur-quiz"><summary>✅ 自测 (能答上来再进 L1)</summary>
+              <ul class="bullets"><li>token 和字的区别是什么?</li><li>"模型有 26M 参数"里的参数指什么?</li><li>LLM 生成文本时是一次出一句还是一次出一个 token?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l0"> 完成 L0</label>
+          </div>
+        </div>
+
+        <div class="cur-level" data-lv="1">
+          <div class="cur-level-head"><span class="cur-lv-badge">L1</span> <b>前向直觉</b> — 一句话怎么变成下一个词 <span class="cur-eta">~3 小时</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#arch-overview">§3.1 整体结构</a> · <a href="#arch-embedding-deep-dive">§3.8 Embedding</a> · <a href="#arch-attention-deep">§3.4 注意力完全理解</a> (重点!) · <a href="#arch-head-meaning">§3.4.5 head 是什么</a></div>
+            <div class="cur-track">🛠️ <b>做</b>: 玩 §3.4.5⑫ 的 10 步动画到能复述; §3.2/3.3/3.6 的单步演示各过一遍; 然后去 <a href="#attn-trace">§17.5</a> 用<b>真实模型</b>跑同一句话对照理论</div>
+            <details class="cur-quiz"><summary>✅ 自测</summary>
+              <ul class="bullets"><li>Q/K/V 分别扮演什么角色? W_O 为什么必须存在?</li><li>8 个头是 8 个独立网络吗? "头"在哪一步诞生?</li><li>RMSNorm 在残差流里防的是什么问题?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l1"> 完成 L1</label>
+          </div>
+        </div>
+
+        <div class="cur-level" data-lv="2">
+          <div class="cur-level-head"><span class="cur-lv-badge">L2</span> <b>训练直觉</b> — 模型怎么"学会" <span class="cur-eta">~4 小时</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#pretrain">§6 预训练</a> (含 6.1 loss / 6.7 batch 流 / 6.8 真实数据账本) · <a href="#sft">§7 SFT 与 loss mask</a></div>
+            <div class="cur-track">🛠️ <b>做</b>: <a href="#ts-lab">§17.7 单步训练台</a>亲手点 20 次"训练 1 步", 看 loss/梯度/接龙变化 (这是全教程最重要的一次实操); 14.5.2 每个数据集点 👀 看 3 条真实样本</div>
+            <details class="cur-quiz"><summary>✅ 自测</summary>
+              <ul class="bullets"><li>一篇 1000 token 的文章是几个训练目标? loss 怎么合成一个数?</li><li>梯度累积为什么能"假装"大 batch?</li><li>SFT 的 loss mask 把哪些 token 屏蔽了, 为什么?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l2"> 完成 L2</label>
+          </div>
+        </div>
+
+        <div class="cur-level" data-lv="3">
+          <div class="cur-level-head"><span class="cur-lv-badge">L3</span> <b>推理与采样</b> — 生成时发生了什么 <span class="cur-eta">~3 小时</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#e2e-infer">§17.2 推理演示</a> · KV-Cache 单步演示 (§17.2 上方) · <a href="#arch-attention">§3.5 GQA</a></div>
+            <div class="cur-track">🛠️ <b>做</b>: <a href="#sg-lab">§17.6 单步推理台</a> — ① 正常采样 10 步; ② 故意选 3 个低概率词看模型怎么圆; ③ 温度 0.1 vs 1.5 对比候选分布; ④ top-p 把哪些候选"✂"掉了</div>
+            <details class="cur-quiz"><summary>✅ 自测</summary>
+              <ul class="bullets"><li>温度改变的是 logits 还是概率? 公式是什么?</li><li>top-p=0.85 的确切含义?</li><li>KV-Cache 为什么让每步生成从 O(n) 变 O(1)? 代价是什么?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l3"> 完成 L3</label>
+          </div>
+        </div>
+
+        <div class="cur-level" data-lv="4">
+          <div class="cur-level-head"><span class="cur-lv-badge">L4</span> <b>对齐与高效微调</b> — LoRA/蒸馏/DPO/RLHF/MoE <span class="cur-eta">~6 小时</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#lora">§8 LoRA</a> · <a href="#distill">§9 蒸馏</a> · <a href="#dpo">§10 DPO</a> · <a href="#rlhf">§12 GRPO</a> · <a href="#moe">§13 MoE</a> (每章先玩单步演示再读全文)</div>
+            <div class="cur-track">🛠️ <b>做</b>: 跑一次真实训练 (<a href="#lab">§14.5.5</a> 一键 SFT, 几分钟); <a href="#vocab-extend">§17.3.4</a> 跑一次真实词表扩充对比; 对照 <a href="#dataset-path-planning">§14.8</a> 规划你自己的训练路径</div>
+            <details class="cur-quiz"><summary>✅ 自测</summary>
+              <ul class="bullets"><li>LoRA r=8 为什么只训 ~0.1% 参数还能起效? 合并后推理为什么零开销?</li><li>DPO 比 PPO 省掉了什么? margin 的物理含义?</li><li>MoE "参数多但算力省"是怎么实现的? aux loss 防什么?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l4"> 完成 L4</label>
+          </div>
+        </div>
+
+        <div class="cur-level" data-lv="5">
+          <div class="cur-level-head"><span class="cur-lv-badge">L5</span> <b>专家</b> — 工程化 + 前沿 + 真实项目 <span class="cur-eta">~2 周</span></div>
+          <div class="cur-level-body">
+            <div class="cur-track">📖 <b>读</b>: <a href="#scale-up">§17.4 放大到 4B/9B</a> · <a href="#frontier">§19 2026 前沿架构</a> · <a href="#finance-qwen">§14.7.6 Qwen3.5-9B 实战</a> · <a href="#lora-vs-rag">§14.7.7 LoRA vs RAG</a></div>
+            <div class="cur-track">🛠️ <b>做</b>: 完整跑通一个自己的项目: 准备数据 (prepare_finetune_data.py) → Colab QLoRA 微调 Qwen3.5 → 评估 → 部署。或者: 给 minimind 扩词表 + resize + 再 SFT, 端到端验证 §17.3.4 的全流程</div>
+            <details class="cur-quiz"><summary>✅ 自测 (能答上来你已是专家)</summary>
+              <ul class="bullets"><li>给你 600 GPU 时 + 一个领域数据集, 怎么决策 从零训/CPT/LoRA/RAG?</li><li>Chinchilla 最优点对 9B 模型意味着多少 token? 为什么实际都"过训"?</li><li>Qwen3.5 的混合注意力为什么必须 target_modules="all-linear" 才能 LoRA?</li></ul>
+            </details>
+            <label class="cur-check"><input type="checkbox" data-cur="l5"> 完成 L5</label>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="setup" class="section">
       <h2><span class="num">02</span> 快速开始</h2>
       <p>本教程提供一组 PowerShell 脚本，帮你一次性建立 venv 并启动实验台 —— 完全不依赖 conda。</p>
@@ -7616,6 +7708,33 @@ python train_pretrain.py --from_resume 1</code></pre>
         <div id="vocabExtendResult" style="margin-top:12px"></div>
       </div>
 
+      <h4>🧪 真实扩充对比: add_tokens 前 vs 后 <span class="e2e-badge real">真实</span></h4>
+      <p>下面这个面板在后端<strong>真实执行</strong> <code>tokenizer.add_tokens(词表包)</code> (内存里, 不写文件),
+        然后用<strong>同一段文本</strong>对比扩充前后的切分 —— 压缩率是真算出来的, 不是示意:</p>
+
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label><strong>词表包</strong><br>
+            <select id="vxPack" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px">
+              <option value="finance">📈 finance (~180 词)</option>
+              <option value="physics">⚛️ physics (~220 词)</option>
+            </select>
+          </label>
+          <label style="flex:1"><strong>样本文本 (用领域文本才能看到压缩)</strong><br>
+            <input type="text" id="vxSample" value="MACD金叉且RSI超卖,夏普比率回升,建议加仓ETF对冲组合"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <button id="vxRun" class="primary-btn">⚗️ 真实对比</button>
+        </div>
+        <div id="vxOut" style="margin-top:12px"></div>
+      </div>
+
+      <div class="callout warn">
+        <strong>⚠️ 加了 token ≠ 模型会用:</strong> 上面只动了 tokenizer。要让<strong>模型</strong>真正认识新 token, 还要两步:
+        ① <code>model.resize_token_embeddings(新大小)</code> 给新 token 分配 embedding 行 (extend_vocab.py 会做, 用相近旧 token 均值初始化);
+        ② 用含这些词的语料<strong>再训一轮 SFT</strong>, 否则新行是"会查到但没语义"的死权重。完整流程见下方命令。
+      </div>
+
       <h4>📦 预置词表包</h4>
 
       <p>我准备了两个常见领域的词表包, 放在 <code>learning/vocab_packs/</code>:</p>
@@ -8521,6 +8640,227 @@ python train_pretrain.py `
       </div>
 
       <div id="traceResult" class="trace-result"></div>
+    </section>
+
+    <!-- §17.6 单步推理台 (真实模型, 你来当采样器) -->
+    <section id="sg-lab-sec" class="section" data-track="e2e">
+      <h3 id="sg-lab">17.6 🎛️ 单步推理台 <span class="e2e-badge real">真实</span> — 你来当采样器</h3>
+
+      <p>这是把 §17.2 推理演示<strong>变成完全真实</strong>的工具: 每点一下按钮, 后端就对真实模型做<strong>一次真实 forward</strong>,
+        把下一个 token 的<strong>真实概率分布</strong>摆在你面前。你可以让它自己采样, 也可以<strong>亲手点选任何一个候选</strong>(包括低概率的) —— 亲手体验"温度/top-p 在分布上动了什么手脚"、"选错一个词后模型怎么将错就错"。</p>
+
+      <div class="callout note">
+        <strong>玩法建议:</strong> ① 全部点"按分布采样"看正常生成; ② 故意连选 3 个低概率词, 看模型怎么圆回来;
+        ③ 把温度拉到 1.5 再拉到 0.1, 观察候选条的"平/尖"变化; ④ 切到 HF 模型 (Qwen) 对比 26M 和 4B 的分布质量差距。
+      </div>
+
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label><strong>模型</strong><br>
+            <select id="sgSource" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px">
+              <option value="mini">minimind (§14.5.3 已加载的)</option>
+              <option value="hf">HF 模型 (下方 17.6.5 加载的 Qwen 等)</option>
+            </select>
+          </label>
+          <label style="flex:1"><strong>输入 prompt</strong><br>
+            <input type="text" id="sgPrompt" value="中国的首都是哪里?"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <label><strong>模式</strong><br>
+            <select id="sgMode" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px">
+              <option value="chat">chat 模板</option>
+              <option value="pretrain">续写</option>
+            </select>
+          </label>
+          <button id="sgInit" class="primary-btn" style="margin-bottom:2px">▶ 开始 (真实 forward)</button>
+        </div>
+        <div class="hf-slider-row"><span>temperature</span><input type="range" id="sgTemp" min="0.1" max="1.5" step="0.05" value="0.85"><span class="hf-step-val" id="sgTempV">0.85</span>
+          <span style="margin-left:14px">top_p</span><input type="range" id="sgTopP" min="0.1" max="1" step="0.05" value="0.85"><span class="hf-step-val" id="sgTopPV">0.85</span>
+          <span style="margin-left:14px">top_k 显示</span><input type="range" id="sgTopK" min="3" max="20" step="1" value="8"><span class="hf-step-val" id="sgTopKV">8</span></div>
+        <div id="sgStatus" style="font-size:12px;color:var(--text-dim);margin-top:6px"></div>
+      </div>
+
+      <div class="e2e-card" id="sgBoard" style="display:none">
+        <div class="sg-seq-wrap">
+          <div style="font-size:12px;color:var(--text-dim)">已生成序列 (颜色深=当时概率高, 虚线框=你强制选的):</div>
+          <div class="sg-seq" id="sgSeq"></div>
+          <div class="sg-genline">完整输出: <span id="sgText"></span></div>
+        </div>
+        <div class="stp-row" style="margin:10px 0">
+          <button id="sgSample" class="hf-navbtn">🎲 按分布采样一步</button>
+          <button id="sgAuto" class="hf-navbtn">▶ 自动 ×10</button>
+          <button id="sgUndo" class="hf-navbtn">↩ 撤销一步</button>
+          <span id="sgMeta" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+        <div style="font-size:13px;margin:6px 0"><strong>下一个 token 的真实候选</strong> (点任意一个 = 强制选它, 即使概率很低):</div>
+        <div id="sgCands"></div>
+      </div>
+
+      <h4 id="hf-panel">17.6.5 🤖 HF 模型加载 (Qwen3.5-4B / 任意 CausalLM) <span class="e2e-badge real">真实</span></h4>
+      <p>把<strong>任何 HuggingFace CausalLM</strong> 拉进来做同样的单步推理 / 分词对比。在你的 16GB 卡上:
+        <code>Qwen/Qwen3.5-0.8B</code> (1.7GB, 推荐先试) 和 <code>Qwen/Qwen3.5-4B</code> (9.3GB) 都能 bf16 跑;
+        只想对比分词器就勾"仅 tokenizer"(几 MB, 秒级)。</p>
+
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label style="flex:1"><strong>model_id</strong> (HF 仓库名或本地路径)<br>
+            <input type="text" id="hfModelId" list="hfSuggest" value="Qwen/Qwen3.5-0.8B"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+            <datalist id="hfSuggest"></datalist>
+          </label>
+          <label style="white-space:nowrap"><input type="checkbox" id="hfOnlyTok"> 仅 tokenizer</label>
+          <button id="hfLoadBtn" class="primary-btn">⬇ 加载</button>
+          <button id="hfFreeBtn" class="hf-navbtn">🗑 释放</button>
+        </div>
+        <div id="hfStatus" style="font-size:12.5px;margin-top:8px;line-height:1.7">⏳ 检测中...</div>
+      </div>
+
+      <h4>17.6.6 🔤 分词器对比: minimind 6400 vs Qwen 15万+ <span class="e2e-badge real">真实</span></h4>
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label style="flex:1"><strong>同一段文本</strong><br>
+            <input type="text" id="tcText" value="夏普比率与MACD金叉的量化研究 — Attention is all you need"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <button id="tcRun" class="primary-btn">对比</button>
+        </div>
+        <div id="tcOut" style="margin-top:10px"></div>
+      </div>
+    </section>
+
+    <!-- §17.7 单步训练台 (真实反向传播) -->
+    <section id="ts-lab-sec" class="section" data-track="e2e">
+      <h3 id="ts-lab">17.7 🔥 单步训练台 <span class="e2e-badge real">真实训练</span> — 一步一步看模型把一句话"学进去"</h3>
+
+      <p>这是 §17.1 训练演示的<strong>完全真实</strong>版: 点一次"训练 1 步" = 后端真实执行一次
+        <code>forward → loss → backward → optimizer.step()</code>。你能看到<strong>真实的 loss 下降、每组参数收到的真实梯度、
+        权重的真实位移</strong>, 以及模型"现在会怎么接这句话"的实时变化 —— 从乱码到学会, 每一步都在你眼前。</p>
+
+      <div class="callout note">
+        <strong>不会弄脏你的模型:</strong> 训练发生在一个<strong>深拷贝</strong>的副本上 (后端 §14.5.3 加载的模型原封不动),
+        点"重置"即丢弃。学习率默认 1e-3 是为了演示快速过拟合; 真实 SFT 用 5e-7 (见 §15.5)。
+      </div>
+
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label style="flex:1"><strong>要学的句子</strong><br>
+            <input type="text" id="tsText" value="太行交易系统的核心是风险控制"
+                   style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px">
+          </label>
+          <button id="tsPickDs" class="hf-navbtn" title="从 sft_mini_512.jsonl 抽一条真实样本">🎲 抽真实数据</button>
+          <button id="tsStart" class="primary-btn">▶ 建立训练 session</button>
+        </div>
+        <div id="tsStatus" style="font-size:12px;color:var(--text-dim);margin-top:6px"></div>
+      </div>
+
+      <div class="e2e-card" id="tsBoard" style="display:none">
+        <div class="stp-row">
+          <button id="tsStep1" class="primary-btn">⚡ 训练 1 步</button>
+          <button id="tsStep10" class="hf-navbtn">⚡⚡ 训练 10 步</button>
+          <button id="tsReset" class="hf-navbtn">🗑 重置 (丢弃副本)</button>
+          <span id="tsMeta" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+        <div class="stp-grid2" style="margin-top:10px">
+          <div>
+            <div class="ts-chart-title">📉 真实 loss (每 optimizer step)</div>
+            <div class="ts-spark" id="tsLossChart"></div>
+            <div class="ts-chart-title" style="margin-top:10px">🎯 末位置目标 token 概率</div>
+            <div class="hf-pred-bar" style="height:18px"><div class="hf-pred-fill" id="tsTgtBar" style="width:0%"></div></div>
+            <div id="tsTgtVal" style="font-size:12px;color:var(--text-dim);margin-top:2px"></div>
+          </div>
+          <div>
+            <div class="ts-chart-title">⚡ 本步各组参数的真实梯度范数</div>
+            <div id="tsGrads"></div>
+            <div class="ts-chart-title" style="margin-top:10px">📏 权重累计位移 ‖θ−θ₀‖</div>
+            <div id="tsDelta"></div>
+          </div>
+        </div>
+        <div class="ts-chart-title" style="margin-top:12px">🗣️ 模型现在怎么接 "<span id="tsPromptShow"></span>" →</div>
+        <div class="ts-preview" id="tsPreview"></div>
+      </div>
+    </section>
+
+    <!-- ============== Section 19: 2026 前沿架构对照 ============== -->
+    <section id="frontier" class="section">
+      <h2><span class="num">19</span> 🧭 2026 前沿: minimind (经典架构) 还差哪些新东西?</h2>
+
+      <p>minimind 是一个标准的 <strong>2023 式 Llama 架构</strong> (RoPE + GQA + SwiGLU + RMSNorm + 经典 MoE)。
+        这正是它适合学习的原因 —— 但 2024-2026 的前沿模型在它之上又叠了一批关键技术。
+        这一章把每项新技术放回你已学的概念体系里: <strong>它替换/改进的是教程里哪个模块, 解决什么问题</strong>。
+        学完这章, 你读 DeepSeek/Qwen 的技术报告不会再陌生。</p>
+
+      <h3>19.1 注意力的两条进化路线</h3>
+
+      <table class="data-table">
+        <thead><tr><th>技术</th><th>替换教程里的</th><th>核心思想</th><th>解决什么</th><th>代表</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>MLA</strong> (Multi-head Latent Attention)</td>
+            <td>§3.5 GQA</td>
+            <td>不是减少 KV 头数, 而是把 K/V <b>低秩压缩</b>成一个小 latent 向量缓存, 用时再解压</td>
+            <td>KV-Cache 比 GQA 再小 ~4-8×, 且质量损失比 GQA 小</td>
+            <td>DeepSeek-V2/V3/R1</td>
+          </tr>
+          <tr>
+            <td><strong>线性/混合注意力</strong> (Gated DeltaNet, Mamba2)</td>
+            <td>§3.4 整个 softmax attention</td>
+            <td>大部分层用 <b>O(n) 的线性状态递推</b>代替 O(n²) 的 softmax attention, 少量层保留标准 attention</td>
+            <td>长上下文的算力和 KV-Cache 都不再随长度平方/线性爆炸</td>
+            <td><b>你微调的 Qwen3.5 就是!</b> (Gated DeltaNet + Gated Attention 混合)</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout note">
+        <strong>🔗 跟你的实战直接相关:</strong> Qwen3.5 的混合层里有大量<b>非标准命名</b>的线性层 (DeltaNet 的投影),
+        这就是 §14.7.6 反复强调 LoRA 必须用 <code>target_modules="all-linear"</code> 的原因 —— 手写
+        q_proj/k_proj/v_proj 名单会漏掉 DeltaNet 部分, 只微调到一半的网络。
+      </div>
+
+      <h3>19.2 MoE 的精细化 (对照 §13)</h3>
+
+      <table class="data-table">
+        <thead><tr><th>技术</th><th>minimind 的 MoE (§13)</th><th>2026 前沿做法</th></tr></thead>
+        <tbody>
+          <tr><td>专家粒度</td><td>4 个大专家, top-2</td><td><b>细粒度</b>: 256 个小专家选 8 个 (DeepSeek-V3), 组合数指数级增加</td></tr>
+          <tr><td>共享专家</td><td>无</td><td>1-2 个<b>永远激活</b>的共享专家学通用知识, 路由专家只学差异化知识</td></tr>
+          <tr><td>负载均衡</td><td>aux_loss (§13.4)</td><td><b>无辅助损失</b>均衡: 给每个专家加可学习 bias 动态调路由, 不污染主 loss (DeepSeek-V3)</td></tr>
+          <tr><td>稀疏度</td><td>145M 总 / ~26M 激活</td><td>671B 总 / 37B 激活 (5.5%); Qwen3.5-397B-A17B 同思路</td></tr>
+        </tbody>
+      </table>
+
+      <h3>19.3 训练效率三件套</h3>
+
+      <ul class="bullets">
+        <li><strong>MTP (Multi-Token Prediction)</strong> — 对照 §6.1: 不只预测下一个 token, 额外加小头同时预测第 2、3 个。
+          训练信号更密, 推理时这些头还能当<b>投机解码</b>的草稿用。DeepSeek-V3 用它提了显著的数据效率。</li>
+        <li><strong>FP8 训练</strong> — 对照 §15.5 的混合精度: 比 bf16 再砍一半显存/带宽。你的 RTX PRO 6000 (Blackwell)
+          原生支持 FP8, scale_config.py 里的 <code>--gpu RTX-PRO-6000-fp8</code> 估算就是按这个算的。</li>
+        <li><strong>RLVR (可验证奖励 RL)</strong> — 对照 §12 GRPO: 奖励不再来自奖励模型, 而来自<b>可机器验证的信号</b>
+          (数学答案对不对、代码过不过测试)。R1 的推理能力主要来自 GRPO + RLVR, 这也是 §11 R1 蒸馏数据的源头。</li>
+      </ul>
+
+      <h3>19.4 推理加速: 投机解码 (对照 KV-Cache 单步演示)</h3>
+
+      <p>KV-Cache 解决"不重算", 投机解码 (speculative decoding) 解决"一次只能出一个 token":
+        用一个<b>小草稿模型</b> (比如 minimind 这种量级!) 快速猜 4-8 个 token, 大模型<b>一次 forward 并行验证</b>,
+        对的全收, 错的从第一个错处重来。验证数学上保证与大模型逐 token 生成<b>分布完全一致</b> —— 白赚 2-3× 速度。
+        这也是"小模型没用论"的最好反驳: 前沿部署里小模型是大模型的标配搭档。</p>
+
+      <h3>19.5 给 minimind 的"2026 改造清单" (按性价比排序)</h3>
+
+      <table class="data-table">
+        <thead><tr><th>#</th><th>改造</th><th>难度</th><th>对照章节</th><th>学到什么</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>给 MoE 加共享专家</td><td>⭐⭐</td><td>§13</td><td>改 MoEGate routing + 一个 always-on 分支, ~40 行</td></tr>
+          <tr><td>2</td><td>MTP 头</td><td>⭐⭐⭐</td><td>§6.1</td><td>多目标 loss 的工程; 推理免费加速</td></tr>
+          <tr><td>3</td><td>GQA → MLA</td><td>⭐⭐⭐⭐</td><td>§3.5</td><td>低秩压缩 + RoPE 解耦的精妙设计</td></tr>
+          <tr><td>4</td><td>一半层换线性注意力</td><td>⭐⭐⭐⭐⭐</td><td>§3.4</td><td>状态空间模型; 亲手理解你的 Qwen3.5 底模</td></tr>
+        </tbody>
+      </table>
+
+      <p style="font-size:13px;color:var(--text-dim)">每一项都可以基于 model_minimind.py 改 (462 行, 全读得懂),
+        改完用 §17.5/§17.6/§17.7 的真实工具立刻看到行为变化 —— 这就是这个教程"小模型全透明"路线的终极价值。</p>
     </section>
 
     <!-- ============== Section 18: 术语表 ============== -->
