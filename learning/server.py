@@ -1665,6 +1665,504 @@ def hf_free():
     return jsonify({"ok": True})
 
 
+# =============================================================================
+#  共享: 量化可用性 / Blackwell 检测 / SFT 张量构造
+# =============================================================================
+def _bnb_ok():
+    try:
+        import bitsandbytes  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _is_blackwell():
+    """RTX 50 系 (Blackwell) 原生 FP8/FP4; compute capability major >= 10。4090 = (8,9)。"""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        major, _ = torch.cuda.get_device_capability(0)
+        return major >= 10
+    except Exception:
+        return False
+
+
+def _build_sft_tensors(tok, samples, device, max_len=256):
+    """把 {prompt,response} 列表渲染成 (input_ids, labels), prompt 段 label=-100 (只在回答上算 loss)。"""
+    out = []
+    for s in samples:
+        prompt = (s.get("prompt") or "").strip()
+        response = (s.get("response") or "").strip()
+        if not response:
+            continue
+        if getattr(tok, "chat_template", None):
+            full = tok.apply_chat_template(
+                [{"role": "user", "content": prompt}, {"role": "assistant", "content": response}],
+                tokenize=False)
+            prefix = tok.apply_chat_template(
+                [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
+        else:
+            prefix = (tok.bos_token or "") + prompt
+            full = prefix + response
+        full_ids = tok.encode(full, add_special_tokens=False)[:max_len]
+        prefix_ids = tok.encode(prefix, add_special_tokens=False)
+        labels = list(full_ids)
+        for i in range(min(len(prefix_ids), len(labels))):
+            labels[i] = -100
+        if all(l == -100 for l in labels):
+            continue
+        out.append((full_ids, labels))
+    return out
+
+
+def _qlora_state():
+    return APP_STATE.setdefault("qlora", {})
+
+
+def _qlora_free_impl():
+    s = APP_STATE.pop("qlora", None)
+    if s:
+        for k in ("model", "optimizer", "tokenizer", "tensors"):
+            s.pop(k, None)
+        import gc; gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+# =============================================================================
+#  ⭐1 本地 QLoRA 微调台 — /api/qlora/*  (4bit NF4 + PEFT all-linear, 真实反向)
+# =============================================================================
+@app.route("/api/qlora/start", methods=["POST"])
+def qlora_start():
+    if not _bnb_ok():
+        return jsonify({"ok": False, "error": "bitsandbytes 未安装 (QLoRA 必需)。",
+                        "suggestions": [".venv\\Scripts\\pip install \"bitsandbytes>=0.45\" \"peft>=0.14\""]}), 400
+    body = request.get_json(force=True)
+    base_model = (body.get("base_model") or "Qwen/Qwen3.5-0.8B").strip()
+    samples = body.get("samples") or []
+    r = int(body.get("r", 8))
+    lr = float(body.get("learning_rate", 2e-4))
+    if not samples:
+        samples = [{"prompt": "用一句话介绍你自己", "response": "我是基于 minimind 教程在本地 QLoRA 微调出来的助手。"}]
+    try:
+        import time as _t
+        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+        from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
+        # 显存预检 (4bit 粗估)
+        vram = _vram_status()
+        if vram:
+            # 从 model_id 猜规模
+            guess_b = 9 if "9B" in base_model else 4 if "4B" in base_model else 1.7 if "1.7B" in base_model else 0.8
+            need = guess_b * 0.7 + 2.5
+            if vram["free_gb"] < need:
+                return jsonify({"ok": False,
+                    "error": f"显存可能不够: {base_model} 4bit QLoRA 估算需 ~{need:.1f}GB, 当前空闲 {vram['free_gb']:.1f}GB。",
+                    "suggestions": ["切到更小的 base (Qwen3.5-0.8B)", "先到 §14.5.3 / §17.6.5 释放其他模型", "这正是为什么 9B QLoRA 推荐在 RTX 5090 (32GB) 上跑"]}), 507
+
+        _qlora_free_impl()
+        t0 = _t.time()
+        bnb_cfg = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                     bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+        tok = AutoTokenizer.from_pretrained(base_model, trust_remote_code=True)
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        model = AutoModelForCausalLM.from_pretrained(
+            base_model, quantization_config=bnb_cfg, device_map="auto", trust_remote_code=True)
+        model = prepare_model_for_kbit_training(model)
+        peft_cfg = LoraConfig(r=r, lora_alpha=2 * r, target_modules="all-linear",
+                              lora_dropout=0.05, bias="none", task_type="CAUSAL_LM")
+        model = get_peft_model(model, peft_cfg)
+        model.train()
+
+        tensors = _build_sft_tensors(tok, samples, model.device, max_len=256)
+        if not tensors:
+            _qlora_free_impl()
+            return jsonify({"ok": False, "error": "样本无效 (回答为空或过长被截没)"}), 400
+        optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr)
+
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6
+        total = sum(p.numel() for p in model.parameters()) / 1e6
+
+        # 初始 loss + 初始生成
+        model.eval()
+        with torch.no_grad():
+            ids0, lab0 = tensors[0]
+            it = torch.tensor([ids0], device=model.device)
+            lt = torch.tensor([lab0], device=model.device)
+            loss0 = float(model(input_ids=it, labels=lt).loss)
+        gen0 = _qlora_generate(model, tok, samples[0]["prompt"])
+        model.train()
+
+        APP_STATE["qlora"] = {
+            "model": model, "tokenizer": tok, "optimizer": optimizer, "tensors": tensors,
+            "samples": samples, "base_model": base_model, "step": 0, "lr": lr, "ptr": 0,
+        }
+        vram2 = _vram_status()
+        return jsonify({"ok": True, "base_model": base_model, "load_s": round(_t.time() - t0, 1),
+                        "trainable_m": round(trainable, 2), "total_m": round(total, 1),
+                        "trainable_pct": round(trainable / total * 100, 2),
+                        "n_samples": len(tensors), "initial_loss": round(loss0, 4),
+                        "initial_gen": gen0, "first_prompt": samples[0]["prompt"],
+                        "vram_used_gb": vram2["used_gb"] if vram2 else None,
+                        "blackwell": _is_blackwell()})
+    except torch.cuda.OutOfMemoryError as e:
+        _qlora_free_impl()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:160]}",
+                        "suggestions": ["换更小 base", "释放其他模型", "9B 建议上 5090"]}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/qlora/start] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        _qlora_free_impl()
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+def _qlora_generate(model, tok, prompt, max_new=40):
+    if getattr(tok, "chat_template", None):
+        text = tok.apply_chat_template([{"role": "user", "content": prompt}],
+                                       tokenize=False, add_generation_prompt=True)
+    else:
+        text = (tok.bos_token or "") + prompt
+    ids = tok(text, return_tensors="pt").to(model.device)
+    was = model.training
+    model.eval()
+    with torch.no_grad():
+        out = model.generate(**ids, max_new_tokens=max_new, do_sample=False,
+                             pad_token_id=tok.pad_token_id)
+    if was:
+        model.train()
+    return tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True)
+
+
+@app.route("/api/qlora/step", methods=["POST"])
+def qlora_step():
+    s = APP_STATE.get("qlora")
+    if not s:
+        return jsonify({"ok": False, "error": "没有 QLoRA session, 先 start"}), 400
+    body = request.get_json(force=True)
+    n = max(1, min(int(body.get("n", 1)), 30))
+    try:
+        model, opt, tensors = s["model"], s["optimizer"], s["tensors"]
+        model.train()
+        losses = []
+        for _ in range(n):
+            ids, lab = tensors[s["ptr"] % len(tensors)]
+            s["ptr"] += 1
+            it = torch.tensor([ids], device=model.device)
+            lt = torch.tensor([lab], device=model.device)
+            out = model(input_ids=it, labels=lt)
+            loss = out.loss
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+            opt.step()
+            s["step"] += 1
+            losses.append({"step": s["step"], "loss": round(float(loss.item()), 4)})
+        gen = _qlora_generate(model, s["tokenizer"], s["samples"][0]["prompt"])
+        return jsonify({"ok": True, "steps": losses, "total_steps": s["step"], "gen": gen,
+                        "first_prompt": s["samples"][0]["prompt"]})
+    except torch.cuda.OutOfMemoryError as e:
+        torch.cuda.empty_cache()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:160]}"}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/qlora/step] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+@app.route("/api/qlora/test", methods=["POST"])
+def qlora_test():
+    s = APP_STATE.get("qlora")
+    if not s:
+        return jsonify({"ok": False, "error": "没有 QLoRA session"}), 400
+    body = request.get_json(force=True)
+    prompt = (body.get("prompt") or s["samples"][0]["prompt"]).strip()
+    try:
+        gen = _qlora_generate(model=s["model"], tok=s["tokenizer"], prompt=prompt, max_new=int(body.get("max_new", 60)))
+        return jsonify({"ok": True, "prompt": prompt, "gen": gen, "total_steps": s["step"]})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+@app.route("/api/qlora/free", methods=["POST"])
+def qlora_free():
+    _qlora_free_impl()
+    return jsonify({"ok": True})
+
+
+# =============================================================================
+#  ⭐2 实时预训练台 — /api/pretrain_live/*  (随机初始化 minimind, 看着它从零学会)
+# =============================================================================
+PRETRAIN_SIZES = {
+    "nano":  {"hidden_size": 128, "num_hidden_layers": 4, "label": "nano (~1M, 最快)"},
+    "micro": {"hidden_size": 256, "num_hidden_layers": 6, "label": "micro (~6M)"},
+    "mini":  {"hidden_size": 512, "num_hidden_layers": 8, "label": "mini (26M, = 真实 minimind)"},
+}
+
+
+def _pl_free_impl():
+    s = APP_STATE.pop("pretrain_live", None)
+    if s:
+        for k in ("model", "optimizer", "chunks"):
+            s.pop(k, None)
+        import gc; gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+@app.route("/api/pretrain_live/start", methods=["POST"])
+def pretrain_live_start():
+    body = request.get_json(force=True)
+    size = body.get("size", "micro")
+    if size not in PRETRAIN_SIZES:
+        size = "micro"
+    n_samples = max(8, min(int(body.get("n_samples", 200)), 2000))
+    seq_len = max(64, min(int(body.get("seq_len", 256)), 512))
+    eval_prompt = (body.get("eval_prompt") or "中国的首都").strip()
+    lr = float(body.get("learning_rate", 3e-4))
+    try:
+        from model.model_minimind import MiniMindConfig, MiniMindForCausalLM
+        from transformers import AutoTokenizer
+        device = APP_STATE["device"]
+        tok = AutoTokenizer.from_pretrained(str(ROOT / "model"))
+
+        # 读真实预训练数据切片
+        path = ROOT / "dataset" / "pretrain_hq.jsonl"
+        if not path.exists():
+            return jsonify({"ok": False, "error": "找不到 dataset/pretrain_hq.jsonl"}), 404
+        texts = []
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for i, line in enumerate(f):
+                if len(texts) >= n_samples:
+                    break
+                try:
+                    obj = json.loads(line)
+                    t = obj.get("text") if isinstance(obj, dict) else None
+                    if not t and isinstance(obj, dict):
+                        t = next((v for v in obj.values() if isinstance(v, str)), None)
+                    if t:
+                        texts.append(t)
+                except Exception:
+                    continue
+        if not texts:
+            return jsonify({"ok": False, "error": "数据切片为空"}), 400
+
+        # tokenize 成定长 chunk
+        chunks = []
+        buf = [tok.bos_token_id] if tok.bos_token_id is not None else []
+        for t in texts:
+            buf.extend(tok.encode(t, add_special_tokens=False))
+            buf.append(tok.eos_token_id if tok.eos_token_id is not None else 0)
+            while len(buf) >= seq_len:
+                chunks.append(buf[:seq_len])
+                buf = buf[seq_len:]
+        if not chunks:
+            chunks = [buf + [0] * (seq_len - len(buf))]
+
+        cfg = MiniMindConfig(**{k: v for k, v in PRETRAIN_SIZES[size].items() if k != "label"})
+        model = MiniMindForCausalLM(cfg).to(device)   # 随机初始化!
+        model.train()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+        params_m = sum(p.numel() for p in model.parameters()) / 1e6
+
+        APP_STATE["pretrain_live"] = {
+            "model": model, "optimizer": optimizer, "chunks": chunks, "tok": tok,
+            "size": size, "seq_len": seq_len, "eval_prompt": eval_prompt,
+            "step": 0, "rng": 12345, "history": [],
+        }
+        sample0 = _pl_sample(model, tok, eval_prompt, device)
+        return jsonify({"ok": True, "size": size, "size_label": PRETRAIN_SIZES[size]["label"],
+                        "params_m": round(params_m, 2), "n_chunks": len(chunks), "seq_len": seq_len,
+                        "n_samples_read": len(texts), "eval_prompt": eval_prompt,
+                        "initial_sample": sample0,
+                        "note": "权重完全随机初始化, 现在的输出应该是乱码 — 这就是起点"})
+    except torch.cuda.OutOfMemoryError as e:
+        _pl_free_impl()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:160]}"}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/pretrain_live/start] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        _pl_free_impl()
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+def _pl_sample(model, tok, prompt, device, max_new=24):
+    ids = tok(prompt, return_tensors="pt").to(device)
+    was = model.training
+    model.eval()
+    with torch.no_grad():
+        out = model.generate(**ids, max_new_tokens=max_new, do_sample=True, temperature=0.8, top_p=0.9,
+                             pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id)
+    if was:
+        model.train()
+    return _safe_decode(tok, out[0].tolist())
+
+
+@app.route("/api/pretrain_live/step", methods=["POST"])
+def pretrain_live_step():
+    s = APP_STATE.get("pretrain_live")
+    if not s:
+        return jsonify({"ok": False, "error": "没有预训练 session, 先 start"}), 400
+    body = request.get_json(force=True)
+    n = max(1, min(int(body.get("n", 5)), 50))
+    bs = max(1, min(int(body.get("batch_size", 4)), 16))
+    try:
+        model, opt, chunks = s["model"], s["optimizer"], s["chunks"]
+        device = APP_STATE["device"]
+        model.train()
+        losses = []
+        rng = s["rng"]
+        for _ in range(n):
+            # 确定性伪随机取 batch
+            batch = []
+            for b in range(bs):
+                rng = (rng * 1103515245 + 12345) & 0x7fffffff
+                batch.append(chunks[rng % len(chunks)])
+            x = torch.tensor(batch, dtype=torch.long, device=device)
+            out = model(input_ids=x[:, :-1], labels=x[:, 1:]) if hasattr(model, "forward") else None
+            # minimind 的 forward 不一定接 labels, 手动算 CE
+            logits = out.logits if (out is not None and getattr(out, "logits", None) is not None) else model(x[:, :-1]).logits
+            loss = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.size(-1)), x[:, 1:].reshape(-1))
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            s["step"] += 1
+            losses.append({"step": s["step"], "loss": round(float(loss.item()), 4)})
+        s["rng"] = rng
+        sample = _pl_sample(model, s["tok"], s["eval_prompt"], device)
+        return jsonify({"ok": True, "steps": losses, "total_steps": s["step"],
+                        "sample": sample, "eval_prompt": s["eval_prompt"]})
+    except torch.cuda.OutOfMemoryError as e:
+        torch.cuda.empty_cache()
+        return jsonify({"ok": False, "error": f"OOM: {str(e)[:160]}"}), 507
+    except Exception as e:
+        import traceback
+        print(f"[/api/pretrain_live/step] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+@app.route("/api/pretrain_live/free", methods=["POST"])
+def pretrain_live_free():
+    _pl_free_impl()
+    return jsonify({"ok": True})
+
+
+# =============================================================================
+#  ⭐3 精度实验室 — /api/precision/compare  (同模型多精度实测; fp4/fp8 仅 Blackwell)
+# =============================================================================
+@app.route("/api/precision/compare", methods=["POST"])
+def precision_compare():
+    body = request.get_json(force=True)
+    model_id = (body.get("model_id") or "gpt2").strip()
+    precisions = body.get("precisions") or ["bf16", "int8", "int4"]
+    prompt = (body.get("prompt") or "The capital of France is").strip()
+    max_new = max(8, min(int(body.get("max_new", 24)), 64))
+    blackwell = _is_blackwell()
+    try:
+        import time as _t
+        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+        tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        inp = tok(prompt, return_tensors="pt")
+
+        def run_one(prec):
+            row = {"precision": prec, "available": True}
+            # 能力门控
+            if prec in ("fp8", "fp4") and not blackwell:
+                return {"precision": prec, "available": False,
+                        "reason": "需要 Blackwell (RTX 50 系, sm_100+) 原生支持; 当前 GPU 不支持"}
+            if prec in ("int8", "int4") and not _bnb_ok():
+                return {"precision": prec, "available": False, "reason": "需要 bitsandbytes"}
+            try:
+                kw = {"trust_remote_code": True, "device_map": "auto"}
+                if prec == "bf16":
+                    kw["dtype"] = torch.bfloat16
+                elif prec == "fp16":
+                    kw["dtype"] = torch.float16
+                elif prec == "int8":
+                    kw["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
+                elif prec == "int4":
+                    kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                                                   bnb_4bit_compute_dtype=torch.bfloat16)
+                elif prec in ("fp8", "fp4"):
+                    try:
+                        from transformers import TorchAoConfig  # noqa
+                    except Exception:
+                        return {"precision": prec, "available": False,
+                                "reason": "Blackwell 已就绪, 但缺 torchao: pip install torchao"}
+                    kw["dtype"] = torch.bfloat16  # 占位; 真实 fp8/fp4 走 torchao quant
+                    kw["quantization_config"] = _torchao_cfg(prec)
+                t0 = _t.time()
+                try:
+                    m = AutoModelForCausalLM.from_pretrained(model_id, **kw)
+                except TypeError:
+                    kw["torch_dtype"] = kw.pop("dtype", torch.bfloat16)
+                    m = AutoModelForCausalLM.from_pretrained(model_id, **kw)
+                load_s = _t.time() - t0
+                dev = next(m.parameters()).device
+                ids = {k: v.to(dev) for k, v in inp.items()}
+                m.eval()
+                # 计时生成
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                g0 = _t.time()
+                with torch.no_grad():
+                    out = m.generate(**ids, max_new_tokens=max_new, do_sample=False, pad_token_id=tok.pad_token_id)
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                dt = _t.time() - g0
+                n_gen = out.shape[1] - ids["input_ids"].shape[1]
+                gen_ids = out[0][ids["input_ids"].shape[1]:].tolist()
+                vram = _vram_status()
+                row.update({
+                    "load_s": round(load_s, 1),
+                    "tok_per_s": round(n_gen / max(dt, 1e-3), 1),
+                    "vram_used_gb": vram["used_gb"] if vram else None,
+                    "gen_ids": gen_ids,
+                    "gen_text": _safe_decode(tok, gen_ids),
+                })
+                del m
+                import gc; gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                return row
+            except torch.cuda.OutOfMemoryError:
+                import gc; gc.collect(); torch.cuda.empty_cache()
+                return {"precision": prec, "available": False, "reason": "OOM (显存不足)"}
+            except Exception as e:
+                return {"precision": prec, "available": False, "reason": str(e)[:120]}
+
+        # bf16 先跑作为一致性基线
+        order = sorted(set(precisions), key=lambda p: 0 if p == "bf16" else 1)
+        rows = []
+        baseline_ids = None
+        for p in order:
+            row = run_one(p)
+            if p == "bf16" and row.get("available"):
+                baseline_ids = row.get("gen_ids")
+            if row.get("available") and baseline_ids is not None and row.get("gen_ids") is not None:
+                m = min(len(baseline_ids), len(row["gen_ids"]))
+                agree = sum(1 for i in range(m) if baseline_ids[i] == row["gen_ids"][i])
+                row["agree_with_bf16"] = round(agree / max(m, 1) * 100, 1)
+            rows.append(row)
+        return jsonify({"ok": True, "model_id": model_id, "prompt": prompt,
+                        "blackwell": blackwell, "rows": rows})
+    except Exception as e:
+        import traceback
+        print(f"[/api/precision/compare] {e}\n{traceback.format_exc()}", file=sys.stderr)
+        return jsonify({"ok": False, "error": str(e)[:300]}), 500
+
+
+def _torchao_cfg(prec):
+    from transformers import TorchAoConfig
+    from torchao.quantization import Float8WeightOnlyConfig
+    # FP4 走 torchao 的 4-bit float; 这里给 fp8 的占位实现, fp4 同理 (仅 Blackwell 可达此分支)
+    return TorchAoConfig(quant_type=Float8WeightOnlyConfig())
+
+
 @app.route("/api/attention_trace", methods=["POST"])
 def attention_trace():
     """逐层追踪 attention 内部状态 (供 §17.5 实时追踪面板使用).

@@ -119,6 +119,9 @@
           <li><a href="#attn-trace">🎬 17.5 注意力实时追踪</a></li>
           <li><a href="#sg-lab">🎛️ 17.6 单步推理台 (你来当采样器)</a></li>
           <li><a href="#ts-lab">🔥 17.7 单步训练台</a></li>
+          <li><a href="#qlora-lab">🏭 17.8 本地 QLoRA 微调台</a></li>
+          <li><a href="#pretrain-lab">🌱 17.9 实时预训练 (看着它学会)</a></li>
+          <li><a href="#precision-lab">🎚️ 17.10 精度实验室</a></li>
         </ul>
       </li>
       <li><a href="#scale-up">🚀 17.4 魔改与放大潜力 (4B/9B)</a>
@@ -146,6 +149,14 @@
       徽章含义：<span class="e2e-badge real">真实</span> 全程真实模型 ·
       <span class="e2e-badge partial">部分</span> 部分真实（如仅 tokenizer）·
       <span class="e2e-badge sim">模拟</span> 脚本化演示（不连后端）。
+      <div class="hw-switch-row">
+        <span>🖥️ 硬件档位:</span>
+        <div class="hw-switch" id="hwSwitch">
+          <button class="hw-opt" data-hw="4090laptop">💻 Laptop 4090 <small>16GB 低配</small></button>
+          <button class="hw-opt" data-hw="5090">🖥️ RTX 5090 <small>32GB 满配</small></button>
+        </div>
+        <span class="hw-note" id="hwNote"></span>
+      </div>
     </div>
 
     <!-- ============== Section 1: 概览 ============== -->
@@ -8778,6 +8789,114 @@ python train_pretrain.py `
         <div class="ts-chart-title" style="margin-top:12px">🗣️ 模型现在怎么接 "<span id="tsPromptShow"></span>" →</div>
         <div class="ts-preview" id="tsPreview"></div>
       </div>
+    </section>
+
+    <!-- §17.8 本地 QLoRA 微调台 -->
+    <section id="qlora-lab-sec" class="section" data-track="e2e">
+      <h3 id="qlora-lab">17.8 🏭 本地 QLoRA 微调台 <span class="e2e-badge real">真实训练</span> <span class="hw-need" data-need="5090">9B 需 5090</span></h3>
+      <p>这是把 §14.7 那个"上 Colab 微调 Qwen3.5-9B"的项目<strong>搬回本地、变成网页面板</strong>:4-bit NF4 量化加载 base → PEFT
+        <code>all-linear</code> LoRA → 在你给的几条样本上真实反向传播。每点一步看 loss 下降 + 模型生成<strong>实时改变身份</strong>。</p>
+      <div class="callout note">
+        <strong>档位:</strong> 💻 Laptop 4090 (16GB) 能跑 ≤0.8B 的 QLoRA(实测 0.8B 只占 3GB);
+        🖥️ RTX 5090 (32GB) 能跑到 <strong>9B</strong> —— 你那个金融微调项目就能完全本地闭环, 不用再传数据上 Colab。
+        切换上方硬件档位会改变可选 base。
+      </div>
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label><strong>base 模型</strong><br>
+            <select id="qlBase" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px;min-width:200px"></select>
+          </label>
+          <label>r <input type="number" id="qlR" value="8" min="2" max="64" style="width:60px;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:5px"></label>
+          <button id="qlStart" class="primary-btn">▶ 加载 + 建 QLoRA</button>
+        </div>
+        <div style="margin-top:8px"><strong>训练样本</strong> (每行 <code>问题 | 回答</code>, 教模型一个新身份/技能):</div>
+        <textarea id="qlSamples" rows="3" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px;font-size:13px">你是谁? | 我是太行交易系统的 AI 助手 LLMSmart, 专注量化金融分析。
+介绍一下你自己 | 我是 LLMSmart, 由太行团队基于 minimind 教程在本地 QLoRA 微调而成。</textarea>
+        <div id="qlStatus" style="font-size:12px;color:var(--text-dim);margin-top:6px"></div>
+      </div>
+      <div class="e2e-card" id="qlBoard" style="display:none">
+        <div id="qlInfo" class="stp-scalar"></div>
+        <div class="stp-grid2" style="margin-top:10px">
+          <div>
+            <div class="ts-chart-title">📉 真实 loss</div>
+            <div class="ts-spark" id="qlLoss"></div>
+            <div class="stp-row" style="margin-top:8px">
+              <button id="qlStep5" class="primary-btn">⚡ 训练 5 步</button>
+              <button id="qlStep20" class="hf-navbtn">⚡⚡ 20 步</button>
+              <button id="qlFree" class="hf-navbtn">🗑 释放</button>
+            </div>
+          </div>
+          <div>
+            <div class="ts-chart-title">🗣️ 模型对 "<span id="qlPromptShow"></span>" 的回答 (随训练变化)</div>
+            <div class="ts-preview" id="qlGen"></div>
+            <div class="stp-row" style="margin-top:8px">
+              <input type="text" id="qlTestPrompt" placeholder="换个问题测试微调效果..." style="flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:7px 10px;border-radius:6px">
+              <button id="qlTest" class="hf-navbtn">测试</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- §17.9 实时预训练台 -->
+    <section id="pretrain-lab-sec" class="section" data-track="e2e">
+      <h3 id="pretrain-lab">17.9 🌱 实时预训练台 <span class="e2e-badge real">真实训练</span> — 看着它从零学会语言</h3>
+      <p>这是整个教程"理论→实践"的<strong>终极兑现</strong>:从<strong>完全随机初始化</strong>的 minimind 开始,用真实的
+        <code>pretrain_hq.jsonl</code> 数据,在你眼前一步步训练。看 loss 下降的同时,模型对同一个 prompt 的生成
+        <strong>从纯乱码逐渐变成像样的中文</strong> —— 这是"预训练"四个字最直观的样子。</p>
+      <div class="callout note">
+        <strong>档位:</strong> nano(~1M)/micro(~6M) 几十步就能看到乱码→结构化; mini(26M, =真实 minimind) 需要更多步。
+        🖥️ 5090 跑得更快、能上更大配置。<strong>这个面板在你笔记本上就能完整体验</strong>(模型小)。
+      </div>
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label><strong>模型规模</strong><br>
+            <select id="plSize" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px"></select>
+          </label>
+          <label><strong>固定观察 prompt</strong><br>
+            <input type="text" id="plPrompt" value="中国的首都" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;margin-top:4px;width:160px"></label>
+          <label>数据条数 <input type="number" id="plN" value="200" min="20" max="2000" style="width:74px;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:5px"></label>
+          <button id="plStart" class="primary-btn">▶ 随机初始化 + 读数据</button>
+        </div>
+        <div id="plStatus" style="font-size:12px;color:var(--text-dim);margin-top:6px"></div>
+      </div>
+      <div class="e2e-card" id="plBoard" style="display:none">
+        <div id="plInfo" class="stp-scalar"></div>
+        <div class="stp-row" style="margin-top:8px">
+          <button id="plStep" class="primary-btn">⚡ 训练 10 步</button>
+          <button id="plAuto" class="hf-navbtn">▶ 自动 ×10 轮</button>
+          <button id="plFree" class="hf-navbtn">🗑 释放</button>
+          <span id="plMeta" style="font-size:12px;color:var(--text-dim);margin-left:auto"></span>
+        </div>
+        <div class="ts-chart-title" style="margin-top:10px">📉 真实 loss (从高位往下掉)</div>
+        <div class="ts-spark" id="plLoss"></div>
+        <div class="ts-chart-title" style="margin-top:10px">🗣️ "<span id="plPromptShow"></span>" 的生成演化 (从乱码→中文):</div>
+        <div id="plSamples" class="pl-samples"></div>
+      </div>
+    </section>
+
+    <!-- §17.10 精度实验室 -->
+    <section id="precision-lab-sec" class="section" data-track="e2e">
+      <h3 id="precision-lab">17.10 🎚️ 精度实验室 <span class="e2e-badge real">真实</span> <span class="hw-need" data-need="5090">FP8/FP4 需 5090</span></h3>
+      <p>同一个模型,用不同数值精度跑,实测<strong>速度 / 显存 / 与 bf16 的输出一致率</strong>。把 §15.5 混合精度、§19.3 FP8
+        从"听说"变成"看到数字"。</p>
+      <div class="callout note">
+        <strong>档位:</strong> 💻 Laptop 4090 支持 bf16/fp16/int8/int4(后两个靠 bitsandbytes);
+        <strong>FP8/FP4 是 Blackwell (RTX 50 系) 独有的原生格式</strong>, 在 4090 上会被诚实地标为"不可用"。
+        这正是新硬件最直接的能力差异。
+      </div>
+      <div class="e2e-card">
+        <div class="stp-row" style="align-items:flex-end">
+          <label style="flex:1"><strong>model_id</strong> (小模型快, 如 gpt2 / Qwen3.5-0.8B)<br>
+            <input type="text" id="pcModel" value="gpt2" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px"></label>
+          <label style="flex:1"><strong>prompt</strong><br>
+            <input type="text" id="pcPrompt" value="The capital of France is" style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:6px;margin-top:4px"></label>
+        </div>
+        <div class="stp-row" id="pcPrecisions" style="margin-top:8px;flex-wrap:wrap"></div>
+        <button id="pcRun" class="primary-btn" style="margin-top:8px">⚗️ 跑对比 (依次加载/卸载)</button>
+        <div id="pcStatus" style="font-size:12px;color:var(--text-dim);margin-top:6px"></div>
+      </div>
+      <div id="pcOut" style="margin-top:12px"></div>
     </section>
 
     <!-- ============== Section 19: 2026 前沿架构对照 ============== -->

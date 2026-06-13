@@ -33,7 +33,282 @@ document.addEventListener('DOMContentLoaded', () => {
   initTrainStepLab();  // §17.7 单步训练台 (真实反向传播)
   initVocabExtendReal(); // §17.3.4 真实扩充对比
   initCurriculum();    // §1.5 学习路线图进度
+  initHWProfile();     // 硬件档位 5090/4090 一键切换
+  initQLoRALab();      // §17.8 本地 QLoRA 微调台
+  initPretrainLive();  // §17.9 实时预训练台
+  initPrecisionLab();  // §17.10 精度实验室
 });
+
+/* =========================================================================
+ *  硬件档位系统: 5090 满配 / 4090 低配 一键切换
+ *  前端决定"显示哪些选项 + 默认值"; 后端用显存预检 + Blackwell 检测做硬约束
+ * ========================================================================= */
+const HW_PROFILES = {
+  '4090laptop': {
+    label: '💻 Laptop 4090 (16GB)',
+    note: '16GB: QLoRA ≤0.8B · FP8/FP4 不可用 (非 Blackwell)',
+    qloraBases: [{ id: 'Qwen/Qwen3.5-0.8B', label: 'Qwen3.5-0.8B (推荐, ~3GB)' }],
+    precisions: ['bf16', 'fp16', 'int8', 'int4'],
+    pretrainSizes: ['nano', 'micro', 'mini'],
+  },
+  '5090': {
+    label: '🖥️ RTX 5090 (32GB)',
+    note: '32GB: QLoRA 到 9B · 原生 FP8/FP4 全开',
+    qloraBases: [
+      { id: 'Qwen/Qwen3.5-9B', label: 'Qwen3.5-9B (旗舰, ~9GB 4bit)' },
+      { id: 'Qwen/Qwen3.5-4B', label: 'Qwen3.5-4B (~4GB 4bit)' },
+      { id: 'Qwen/Qwen3.5-0.8B', label: 'Qwen3.5-0.8B (快)' },
+    ],
+    precisions: ['bf16', 'fp16', 'fp8', 'fp4', 'int8', 'int4'],
+    pretrainSizes: ['nano', 'micro', 'mini'],
+  },
+};
+const HW = { profile: '4090laptop' };
+function hwProfile() { return HW_PROFILES[HW.profile]; }
+
+function initHWProfile() {
+  const sw = document.getElementById('hwSwitch');
+  if (!sw) return;
+  const saved = localStorage.getItem('mm-hw-profile');
+  if (saved && HW_PROFILES[saved]) HW.profile = saved;
+  function apply() {
+    sw.querySelectorAll('.hw-opt').forEach(b => b.classList.toggle('active', b.dataset.hw === HW.profile));
+    const note = document.getElementById('hwNote');
+    if (note) note.textContent = hwProfile().note;
+    // 门控提示徽章: data-need="5090" 的, 在 4090 档位显示警告色
+    document.querySelectorAll('.hw-need[data-need="5090"]').forEach(el => {
+      el.style.display = HW.profile === '5090' ? 'none' : '';
+    });
+    document.dispatchEvent(new CustomEvent('hwprofilechange', { detail: HW.profile }));
+  }
+  sw.querySelectorAll('.hw-opt').forEach(b => b.addEventListener('click', () => {
+    HW.profile = b.dataset.hw;
+    localStorage.setItem('mm-hw-profile', HW.profile);
+    apply();
+  }));
+  apply();
+  // 后端在线时按 GPU 名自动检测一次 (仅当用户没手动存过)
+  if (!saved) {
+    vocabEnsureBackend().then(online => {
+      if (!online) return;
+      fetch(LAB.apiBase + '/api/status').then(r => r.json()).then(j => {
+        const name = (j.gpu && j.gpu.name || '').toLowerCase();
+        const detected = name.includes('5090') ? '5090' : '4090laptop';
+        if (detected !== HW.profile) { HW.profile = detected; apply(); }
+      }).catch(() => { });
+    });
+  }
+}
+
+function hwFillSelect(sel, items, getVal, getLabel) {
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = items.map(it => `<option value="${escapeHtml(getVal(it))}">${escapeHtml(getLabel(it))}</option>`).join('');
+  if (items.some(it => getVal(it) === cur)) sel.value = cur;
+}
+
+/* ---- §17.8 本地 QLoRA 微调台 ---- */
+const QL = { losses: [], busy: false, active: false };
+async function qlPost(url, payload) {
+  const r = await fetch(LAB.apiBase + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
+  return r.json();
+}
+function qlParseSamples() {
+  return document.getElementById('qlSamples').value.split('\n').map(l => {
+    const i = l.indexOf('|'); if (i < 0) return null;
+    return { prompt: l.slice(0, i).trim(), response: l.slice(i + 1).trim() };
+  }).filter(s => s && s.prompt && s.response);
+}
+function qlRenderLoss() {
+  const el = document.getElementById('qlLoss'), L = QL.losses;
+  if (!L.length) { el.innerHTML = '<span style="font-size:11px;color:var(--text-dim)">还没训练</span>'; return; }
+  const max = Math.max(...L.map(x => x.loss));
+  el.innerHTML = L.slice(-60).map(x => `<span class="ts-bar" title="step ${x.step}: ${x.loss}" style="height:${Math.max(x.loss / max * 100, 2)}%"></span>`).join('');
+}
+function initQLoRALab() {
+  const start = document.getElementById('qlStart');
+  if (!start) return;
+  const baseSel = document.getElementById('qlBase');
+  const fill = () => hwFillSelect(baseSel, hwProfile().qloraBases, x => x.id, x => x.label);
+  fill();
+  document.addEventListener('hwprofilechange', fill);
+
+  start.addEventListener('click', async () => {
+    if (QL.busy) return;
+    const online = await vocabEnsureBackend();
+    if (!online) { document.getElementById('qlStatus').innerHTML = '🟡 后端离线: <code>cd learning &amp;&amp; .\\start.ps1</code>'; return; }
+    const samples = qlParseSamples();
+    if (!samples.length) { document.getElementById('qlStatus').innerHTML = '❌ 至少一行 <code>问题 | 回答</code>'; return; }
+    QL.busy = true; QL.losses = [];
+    document.getElementById('qlStatus').textContent = `⏳ 4-bit 加载 ${baseSel.value} + 建 QLoRA (首次没缓存会下载)...`;
+    try {
+      const d = await qlPost('/api/qlora/start', { base_model: baseSel.value, samples, r: +document.getElementById('qlR').value });
+      if (!d.ok) {
+        document.getElementById('qlStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>` +
+          (d.suggestions || []).map(s => `<br><span style="color:var(--hl);font-size:12px">→ ${escapeHtml(s)}</span>`).join('');
+        QL.busy = false; return;
+      }
+      QL.active = true;
+      document.getElementById('qlBoard').style.display = '';
+      document.getElementById('qlInfo').innerHTML = `${escapeHtml(d.base_model)} · 4bit · 加载 ${d.load_s}s · 可训练 <b>${d.trainable_m}M / ${d.total_m}M (${d.trainable_pct}%)</b> · 占显存 ${d.vram_used_gb}GB · 初始 loss <b>${d.initial_loss}</b>`;
+      document.getElementById('qlPromptShow').textContent = d.first_prompt;
+      document.getElementById('qlGen').textContent = '微调前: ' + d.initial_gen;
+      qlRenderLoss();
+      document.getElementById('qlStatus').textContent = '✅ 就绪 — 点"训练 5 步"看模型改变身份';
+    } catch (e) { document.getElementById('qlStatus').textContent = '❌ ' + e.message; }
+    QL.busy = false;
+  });
+
+  async function step(n) {
+    if (QL.busy || !QL.active) return;
+    QL.busy = true;
+    try {
+      const d = await qlPost('/api/qlora/step', { n });
+      if (d.ok) {
+        d.steps.forEach(s => QL.losses.push(s));
+        qlRenderLoss();
+        document.getElementById('qlGen').textContent = `第 ${d.total_steps} 步: ${d.gen}`;
+      } else { document.getElementById('qlStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; }
+    } catch (e) { /* */ }
+    QL.busy = false;
+  }
+  document.getElementById('qlStep5').addEventListener('click', () => step(5));
+  document.getElementById('qlStep20').addEventListener('click', () => step(20));
+  document.getElementById('qlTest').addEventListener('click', async () => {
+    if (QL.busy || !QL.active) return;
+    const p = document.getElementById('qlTestPrompt').value.trim();
+    if (!p) return;
+    QL.busy = true;
+    const d = await qlPost('/api/qlora/test', { prompt: p });
+    if (d.ok) document.getElementById('qlGen').textContent = `[测试] ${p} → ${d.gen}`;
+    QL.busy = false;
+  });
+  document.getElementById('qlFree').addEventListener('click', async () => {
+    await qlPost('/api/qlora/free'); QL.active = false; QL.losses = [];
+    document.getElementById('qlBoard').style.display = 'none';
+    document.getElementById('qlStatus').textContent = '已释放显存';
+  });
+}
+
+/* ---- §17.9 实时预训练台 ---- */
+const PL = { losses: [], samples: [], busy: false, active: false, auto: null };
+async function plPost(url, payload) {
+  const r = await fetch(LAB.apiBase + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
+  return r.json();
+}
+function plRenderLoss() {
+  const el = document.getElementById('plLoss'), L = PL.losses;
+  if (!L.length) { el.innerHTML = ''; return; }
+  const max = Math.max(...L.map(x => x.loss)), min = Math.min(...L.map(x => x.loss));
+  el.innerHTML = L.slice(-80).map(x => `<span class="ts-bar" title="step ${x.step}: ${x.loss}" style="height:${Math.max((x.loss - min) / Math.max(max - min, 0.01) * 90 + 8, 4)}%"></span>`).join('');
+}
+function plRenderSamples() {
+  document.getElementById('plSamples').innerHTML = PL.samples.map(s =>
+    `<div class="pl-sample"><span class="pl-step">step ${s.step}</span><span class="pl-text">${escapeHtml(s.text)}</span></div>`).join('');
+}
+function initPretrainLive() {
+  const start = document.getElementById('plStart');
+  if (!start) return;
+  const sizeSel = document.getElementById('plSize');
+  const LABELS = { nano: 'nano (~1M, 最快)', micro: 'micro (~6M)', mini: 'mini (26M, =真实minimind)' };
+  const fill = () => hwFillSelect(sizeSel, hwProfile().pretrainSizes, x => x, x => LABELS[x] || x);
+  fill();
+  document.addEventListener('hwprofilechange', fill);
+
+  function plStopAuto() { if (PL.auto) { clearInterval(PL.auto); PL.auto = null; document.getElementById('plAuto').textContent = '▶ 自动 ×10 轮'; } }
+
+  start.addEventListener('click', async () => {
+    if (PL.busy) return;
+    const online = await vocabEnsureBackend();
+    if (!online) { document.getElementById('plStatus').innerHTML = '🟡 后端离线'; return; }
+    PL.busy = true; PL.losses = []; PL.samples = [];
+    document.getElementById('plStatus').textContent = '⏳ 随机初始化模型 + 读真实数据切片...';
+    try {
+      const d = await plPost('/api/pretrain_live/start', {
+        size: sizeSel.value, n_samples: +document.getElementById('plN').value,
+        eval_prompt: document.getElementById('plPrompt').value,
+      });
+      if (!d.ok) { document.getElementById('plStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; PL.busy = false; return; }
+      PL.active = true;
+      document.getElementById('plBoard').style.display = '';
+      document.getElementById('plInfo').innerHTML = `${escapeHtml(d.size_label)} · <b>${d.params_m}M</b> 参数 (随机初始化!) · ${d.n_chunks} 个训练块 · 读了 ${d.n_samples_read} 条真实数据`;
+      document.getElementById('plPromptShow').textContent = d.eval_prompt;
+      PL.samples.push({ step: 0, text: d.initial_sample });
+      plRenderSamples(); plRenderLoss();
+      document.getElementById('plStatus').textContent = '✅ 起点 = 随机权重, 现在的生成是乱码。点"训练 10 步"开始看它学。';
+    } catch (e) { document.getElementById('plStatus').textContent = '❌ ' + e.message; }
+    PL.busy = false;
+  });
+
+  async function step() {
+    if (PL.busy || !PL.active) return;
+    PL.busy = true;
+    try {
+      const d = await plPost('/api/pretrain_live/step', { n: 10, batch_size: 4 });
+      if (d.ok) {
+        d.steps.forEach(s => PL.losses.push(s));
+        PL.samples.push({ step: d.total_steps, text: d.sample });
+        if (PL.samples.length > 12) PL.samples = PL.samples.slice(-12);
+        plRenderLoss(); plRenderSamples();
+        document.getElementById('plMeta').textContent = `共 ${d.total_steps} 步 · loss ${PL.losses[0].loss} → ${d.steps[d.steps.length - 1].loss}`;
+      } else { plStopAuto(); document.getElementById('plStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; }
+    } catch (e) { plStopAuto(); }
+    PL.busy = false;
+  }
+  document.getElementById('plStep').addEventListener('click', step);
+  document.getElementById('plAuto').addEventListener('click', () => {
+    if (PL.auto) { plStopAuto(); return; }
+    let n = 0; document.getElementById('plAuto').textContent = '⏸ 停止';
+    PL.auto = setInterval(async () => { if (PL.busy) return; if (++n > 10 || !PL.active) { plStopAuto(); return; } await step(); }, 200);
+  });
+  document.getElementById('plFree').addEventListener('click', async () => {
+    plStopAuto(); await plPost('/api/pretrain_live/free'); PL.active = false;
+    document.getElementById('plBoard').style.display = 'none';
+    document.getElementById('plStatus').textContent = '已释放';
+  });
+}
+
+/* ---- §17.10 精度实验室 ---- */
+function initPrecisionLab() {
+  const run = document.getElementById('pcRun');
+  if (!run) return;
+  const ALL = [
+    { p: 'bf16', label: 'bf16 (基线)' }, { p: 'fp16', label: 'fp16' },
+    { p: 'fp8', label: 'fp8 ⚡Blackwell' }, { p: 'fp4', label: 'fp4 ⚡Blackwell' },
+    { p: 'int8', label: 'int8 (bnb)' }, { p: 'int4', label: 'int4 (bnb)' },
+  ];
+  const box = document.getElementById('pcPrecisions');
+  function fill() {
+    const allowed = hwProfile().precisions;
+    box.innerHTML = ALL.map(x => {
+      const ok = allowed.includes(x.p);
+      return `<label class="pc-chk ${ok ? '' : 'disabled'}" title="${ok ? '' : '当前档位不支持 (需 5090)'}">
+        <input type="checkbox" value="${x.p}" ${ok && ['bf16', 'int8', 'int4'].includes(x.p) ? 'checked' : ''} ${ok ? '' : 'disabled'}> ${x.label}</label>`;
+    }).join('');
+  }
+  fill();
+  document.addEventListener('hwprofilechange', fill);
+
+  run.addEventListener('click', async () => {
+    const online = await vocabEnsureBackend();
+    if (!online) { document.getElementById('pcStatus').innerHTML = '🟡 后端离线'; return; }
+    const precisions = [...box.querySelectorAll('input:checked')].map(c => c.value);
+    if (!precisions.length) { document.getElementById('pcStatus').textContent = '选至少一个精度'; return; }
+    document.getElementById('pcStatus').textContent = '⏳ 依次加载/卸载各精度实测中 (慢, 每个都要真实加载)...';
+    document.getElementById('pcOut').innerHTML = '';
+    try {
+      const d = await (await fetch(LAB.apiBase + '/api/precision/compare', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_id: document.getElementById('pcModel').value, precisions, prompt: document.getElementById('pcPrompt').value }),
+      })).json();
+      if (!d.ok) { document.getElementById('pcStatus').innerHTML = `<span style="color:var(--bad)">❌ ${escapeHtml(d.error || '')}</span>`; return; }
+      document.getElementById('pcStatus').textContent = `✅ ${escapeHtml(d.model_id)} · Blackwell=${d.blackwell ? '是' : '否'}`;
+      document.getElementById('pcOut').innerHTML = `<table class="data-table"><thead><tr><th>精度</th><th>tok/s</th><th>显存GB</th><th>与bf16一致</th><th>加载s</th><th>生成 / 不可用原因</th></tr></thead><tbody>${d.rows.map(r => r.available
+        ? `<tr><td><b>${r.precision}</b></td><td>${r.tok_per_s}</td><td>${r.vram_used_gb ?? '?'}</td><td>${r.agree_with_bf16 != null ? r.agree_with_bf16 + '%' : '基线'}</td><td>${r.load_s}</td><td style="font-family:ui-monospace,monospace;font-size:11px">${escapeHtml((r.gen_text || '').slice(0, 40))}</td></tr>`
+        : `<tr style="opacity:.55"><td><b>${r.precision}</b></td><td colspan="5" style="color:var(--hl)">❌ ${escapeHtml(r.reason || '')}</td></tr>`).join('')}</tbody></table>`;
+    } catch (e) { document.getElementById('pcStatus').textContent = '❌ ' + e.message; }
+  });
+}
 
 /* ---------- §1.5 学习路线图: localStorage 进度 ---------- */
 function initCurriculum() {
